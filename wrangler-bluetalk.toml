@@ -1,11 +1,16 @@
 name = "bluetalk"
 main = "worker.js"
-compatibility_date = "2026-09-01"
+compatibility_date = "2024-09-01"
 workers_dev = true
 
 kv_namespaces = [
   { binding = "BLUETALK_KV", id = "d10e32d4336848b9a7de80f2f40ca34e" }
 ]
+
+[[d1_databases]]
+binding = "BLUETALK_D1"
+database_name = "bluetalk-media"
+database_id = "981ef7c7-06a4-48c3-95d2-0ca8841b5900"
 
 [observability]
 enabled = true
