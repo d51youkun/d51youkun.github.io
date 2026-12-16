@@ -69,13 +69,13 @@ async function d1MsgInit(env) {
   const c = await env.BLUETALK_D1.prepare("SELECT COUNT(*) AS n FROM messages").first();
   let flag = "";
   try {
-    flag = await env.BLUETALK_KV.get("btx_msg_d1") || "";
+    flag = await btKvGet2(env, "btx_msg_d1") || "";
   } catch (e) {
   }
   if (flag !== "1") {
     let old = [];
     try {
-      const raw = await env.BLUETALK_KV.get("bluetalk:table:messages");
+      const raw = await btKvGet2(env, "bluetalk:table:messages");
       old = raw ? JSON.parse(raw) : [];
     } catch (e) {
     }
@@ -90,7 +90,7 @@ async function d1MsgInit(env) {
       }
     }
     try {
-      await env.BLUETALK_KV.put("btx_msg_d1", "1");
+      await btKvPut2(env, "btx_msg_d1", "1");
     } catch (e) {
     }
   }
@@ -195,7 +195,7 @@ async function btStickerExtract(env, rows) {
       if (r[f] !== void 0 && r[f] !== null && JSON.stringify(r[f]).length > 1e5) { big[f] = r[f]; has = true; }
     }
     if (!has) { out.push(r); continue; }
-    await env.BLUETALK_KV.put("btx_stickerpack_" + String(r.id), JSON.stringify(big));
+    await btKvPut2(env, "btx_stickerpack_" + String(r.id), JSON.stringify(big));
     const copy = { ...r, bt_pack_ref: 1 };
     for (const f of Object.keys(big)) delete copy[f];
     out.push(copy);
@@ -206,7 +206,7 @@ async function btStickerHydrate(env, rows) {
   for (const r of rows) {
     if (r && r.bt_pack_ref) {
       try {
-        const raw = await env.BLUETALK_KV.get("btx_stickerpack_" + String(r.id));
+        const raw = await btKvGet2(env, "btx_stickerpack_" + String(r.id));
         if (raw) Object.assign(r, JSON.parse(raw));
       } catch (e) {}
     }
@@ -238,19 +238,38 @@ async function btD1KvPut(env, k, v, ttlSec) {
     return true;
   } catch (e) { return false; }
 }
+var __btKvMiss = new Map();
+var __btKvDownUntil = 0;
 async function btKvGet2(env, k) {
   const d = await btD1KvGet(env, k);
   if (d != null) return d;
+  const now = Date.now();
+  const m = __btKvMiss.get(k);
+  if (m && now - m < 60000) return null;
+  if (now < __btKvDownUntil) return null;
   try {
     const v = await env.BLUETALK_KV.get(k);
-    if (v != null) { try { await btD1KvPut(env, k, v); } catch (e) {} }
-    return v;
-  } catch (e) { return null; }
+    if (v != null) { try { await btD1KvPut(env, k, v); } catch (e) {} return v; }
+    if (__btKvMiss.size > 500) __btKvMiss.clear();
+    __btKvMiss.set(k, now);
+    return null;
+  } catch (e) { __btKvDownUntil = now + 300000; return null; }
 }
 async function btKvPut2(env, k, v, ttlSec) {
+  __btKvMiss.delete(k);
   if (await btD1KvPut(env, k, v, ttlSec)) return true;
   await env.BLUETALK_KV.put(k, v, ttlSec ? { expirationTtl: ttlSec } : undefined);
   return true;
+}
+async function btKvDel2(env, k) {
+  __btKvMiss.set(k, Date.now());
+  try { if (await btD1KvInit(env)) await env.BLUETALK_D1.prepare("DELETE FROM bt_kv WHERE k=?").bind(String(k)).run(); } catch (e) {}
+  try { await env.BLUETALK_KV.delete(k); } catch (e) {}
+}
+async function btLoginJson(env, uid, extra) {
+  const token = await btSessIssue(env, uid);
+  const body = Object.assign({ ok: true, id: uid, token }, extra || {});
+  return jsonRes(body, 200, { "set-cookie": "btx_sess_c=" + token + "; Max-Age=15552000; Path=/; SameSite=Lax; Secure" });
 }
 async function readTable(env, name) {
   if (name === "messages" && env && env.BLUETALK_D1 && await btD1FlagOn(env)) {
@@ -388,11 +407,11 @@ async function btSessRevokeAll(env, uid) {
 }
 async function btAdminPinOk(env, pw) {
   if (!pw) return false;
-  const pin = await env.BLUETALK_KV.get("btx_admin_pin");
+  const pin = await btKvGet2(env, "btx_admin_pin");
   if (!pin) return false;
   if (String(pin).indexOf("pbkdf2$") === 0) return await btPwVerify(pin, String(pw));
   if (String(pw) === pin) {
-    try { await env.BLUETALK_KV.put("btx_admin_pin", await btPwHash(String(pw))); } catch (e) {}
+    try { await btKvPut2(env, "btx_admin_pin", await btPwHash(String(pw))); } catch (e) {}
     return true;
   }
   return false;
@@ -450,8 +469,10 @@ async function btSessUid(request, env) {
       uid = _parts[0];
       if (Number(_parts[1] || 0) !== await btSessGen(env, uid)) uid = "";
     }
-    if (BT_SESSCACHE.size > 500) BT_SESSCACHE.clear();
-    BT_SESSCACHE.set(t, { uid, at: Date.now() });
+    if (uid) {
+      if (BT_SESSCACHE.size > 500) BT_SESSCACHE.clear();
+      BT_SESSCACHE.set(t, { uid, at: Date.now() });
+    }
     return uid;
   } catch (e) { return ""; }
 }
@@ -463,8 +484,8 @@ async function btAdminReq(request, env) {
   if (c && Date.now() - c.at < 300000) return c.ok;
   let ok = false;
   try {
-    if (await env.BLUETALK_KV.get("btx_admin_" + t) === "1") ok = true;
-    else if (await env.BLUETALK_KV.get(SESSION_PREFIX + t)) ok = true;
+    if (await btKvGet2(env, "btx_admin_" + t) === "1") ok = true;
+    else if (await btKvGet2(env, SESSION_PREFIX + t)) ok = true;
   } catch (e) {}
   if (BT_ADMINCACHE.size > 200) BT_ADMINCACHE.clear();
   BT_ADMINCACHE.set(t, { ok, at: Date.now() });
@@ -472,7 +493,7 @@ async function btAdminReq(request, env) {
 }
 async function isAdmin(request, env) {
   const token = requestAdminToken(request);
-  return Boolean(token && await env.BLUETALK_KV.get(SESSION_PREFIX + token));
+  return Boolean(token && await btKvGet2(env, SESSION_PREFIX + token));
 }
 __name(isAdmin, "isAdmin");
 __name2(isAdmin, "isAdmin");
@@ -644,7 +665,7 @@ __name22(readSettingsCached, "readSettingsCached");
 async function readSettings(env) {
   let stored = {};
   try {
-    const raw = await env.BLUETALK_KV.get(SETTINGS_KEY);
+    const raw = await btKvGet2(env, SETTINGS_KEY);
     if (raw)
       stored = JSON.parse(raw) || {};
   } catch (e) {
@@ -1131,7 +1152,7 @@ async function handleAdmin(request, env, url, origin2) {
       return json({ ok: false, error: "invalid credentials" }, 401, origin2);
     }
     const token = crypto.randomUUID() + crypto.randomUUID().replaceAll("-", "");
-    await env.BLUETALK_KV.put(SESSION_PREFIX + token, "super", { expirationTtl: ADMIN_SESSION_TTL });
+    await btKvPut2(env, SESSION_PREFIX + token, "super", ADMIN_SESSION_TTL);
     return json({ ok: true, token, expiresIn: ADMIN_SESSION_TTL }, 200, origin2);
   }
   if (!await isAdmin(request, env))
@@ -1185,7 +1206,7 @@ async function handleAdmin(request, env, url, origin2) {
     if (body.defaultTheme !== void 0)
       dtheme = String(body.defaultTheme).slice(0, 12);
     const payload = { maxFileBytes, maxTransferBytes, adsEnabled, defaultTheme: dtheme, updated_at: Date.now(), updated_by: adminTokenIdentity(request) };
-    await env.BLUETALK_KV.put(SETTINGS_KEY, JSON.stringify(payload));
+    await btKvPut2(env, SETTINGS_KEY, JSON.stringify(payload));
     BT_SETTINGS_CACHE = { at: 0, value: null };
     return json({ ok: true, settings: await readSettings(env), storage: await mediaUsage(env) }, 200, origin2);
   }
@@ -1372,7 +1393,7 @@ async function handleLineStickers(request, env, url, origin2) {
     return null;
   const pid = m[1];
   const cacheKey = `bluetalk:linepack:v3:${pid}`;
-  const cached = await env.BLUETALK_KV.get(cacheKey);
+  const cached = await btKvGet2(env, cacheKey);
   if (cached)
     return json(JSON.parse(cached), 200, origin2);
   const headers = { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36", "Accept-Language": "ja,en;q=0.8" };
@@ -1446,7 +1467,7 @@ async function handleLineStickers(request, env, url, origin2) {
   const stickers = ids.map((sid) => `https://stickershop.line-scdn.net/stickershop/v1/sticker/${sid}/${variant}?v=1`);
   const sounds = sound ? ids.map((sid) => `https://stickershop.line-scdn.net/stickershop/v1/sticker/${sid}/iphone/sticker_sound.m4a?v=1`) : null;
   const payload = { ok: true, title, productId: pid, animated, sound, stickers, sounds };
-  await env.BLUETALK_KV.put(cacheKey, JSON.stringify(payload), { expirationTtl: 86400 });
+  await btKvPut2(env, cacheKey, JSON.stringify(payload), 86400);
   return json(payload, 200, origin2);
 }
 __name(handleLineStickers, "handleLineStickers");
@@ -3294,7 +3315,7 @@ __name22(adPage, "adPage");
 var worker_default = { async fetch(request, env) {
   try {
     try {
-      if (!globalThis.__btMigAdsDone && !await env.BLUETALK_KV.get("bluetalk:migrations:ads_default_on")) {
+      if (!globalThis.__btMigAdsDone && !await btKvGet2(env, "bluetalk:migrations:ads_default_on")) {
         const rows = await readTable(env, "users");
         let changed = false;
         for (const r of rows) {
@@ -3305,7 +3326,7 @@ var worker_default = { async fetch(request, env) {
         }
         if (changed)
           await writeTable(env, "users", rows);
-        await env.BLUETALK_KV.put("bluetalk:migrations:ads_default_on", String(Date.now()));
+        await btKvPut2(env, "bluetalk:migrations:ads_default_on", String(Date.now()));
       }
       globalThis.__btMigAdsDone = true;
     } catch (me2) {
@@ -3328,7 +3349,7 @@ async function handler(request, env) {
     return pwaManifest();
   if (incoming.pathname === "/api/health") {
     let kv = false, d1 = false;
-    try { await env.BLUETALK_KV.get("btx_version"); kv = true; } catch (e) {}
+    try { await btKvGet2(env, "btx_version"); kv = true; } catch (e) {}
     try { if (env.BLUETALK_D1) { await env.BLUETALK_D1.prepare("SELECT 1").first(); d1 = true; } } catch (e) {}
     return json({ ok: kv, kv, d1, time: Date.now() }, kv ? 200 : 503, origin2);
   }
@@ -5114,7 +5135,7 @@ var CLIENT_JS = `/* ===== v3.56.0: PIN\u3067\u30ED\u30B0\u30A4\u30F3\uFF08BlueTa
       fetch('/btx/login', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ username: un, password: pw }) })
         .then(function(r){ return r.json(); })
         .then(function(j){
-          if (!j || !j.ok){ if (msg) msg.textContent = 'ID\u307E\u305F\u306F\u30D1\u30B9\u30EF\u30FC\u30C9\u304C\u9055\u3044\u307E\u3059'; return; }
+          if (!j || !j.ok){ if (msg) msg.textContent = (j && j.error) ? j.error : 'ID\u307E\u305F\u306F\u30D1\u30B9\u30EF\u30FC\u30C9\u304C\u9055\u3044\u307E\u3059'; return; }
           localStorage.setItem('bt_current_user', j.id);
           try { if (typeof autoAddFriendFromQuery === 'function') autoAddFriendFromQuery(j.id); } catch(x){}
           window.location.href = 'app.html';
@@ -7402,7 +7423,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
 </html>
 `;
 var BTX_VOOM_ADMIN = `<script>(function(){function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return({"&":"&amp;","<":"&lt;",">":"&gt;","\\u0022":"&quot;","\\u0027":"&#39;"})[c];});}function fmtMB(n){var v=Number(n)||0;if(!v)return"?";return v>1048575?(v/1048576).toFixed(1)+"MB":Math.max(1,Math.round(v/1024))+"KB";}function render(){var root=document.getElementById("root");if(!root)return;if(document.getElementById("btx-voom-admin"))return;if(root.textContent.indexOf("\\u7ba1\\u7406\\u753b\\u9762")===-1)return;var sec=document.createElement("section");sec.className="card";sec.id="btx-voom-admin";sec.innerHTML="<h2>Voom\\u6295\\u7a3f\\u7ba1\\u7406</h2><p><small>\\u30d5\\u30a1\\u30a4\\u30eb\\u3092\\u898b\\u3066\\u304b\\u3089\\u6d88\\u305b\\u308b\\u3002\\u6d88\\u3057\\u305f\\u6295\\u7a3f\\u306f\\u5143\\u306b\\u623b\\u305b\\u307e\\u305b\\u3093\\u3002</small></p><div id=\\"btx-va-list\\">\\u8aad\\u307f\\u8fbc\\u307f\\u4e2d...</div>";root.appendChild(sec);var list=sec.querySelector("#btx-va-list");fetch("/btx/voom/posts").then(function(r){return r.json();}).then(function(ps){if(!ps||!ps.length){list.textContent="\\u6295\\u7a3f\\u306f\\u3042\\u308a\\u307e\\u305b\\u3093";return;}list.innerHTML="";ps.forEach(function(p){var row=document.createElement("div");row.className="row";var fh="";((p.files||[])).forEach(function(f,i){if(!f||(!f.name&&!f.ctype))return;fh+='<a href="/btx/voom/media/'+encodeURIComponent(p.id)+"/"+i+'" target="_blank" rel="noopener">\\u25b6 \\u898b\\u308b: '+esc(f.name||"file")+"\\uff08"+fmtMB(f.size||f.total)+"\\uff09</a> ";});if(p.media&&p.media.uploadId)fh+='<a href="/btx/voom/media/'+encodeURIComponent(p.id)+'" target="_blank" rel="noopener">\\u25b6 \\u898b\\u308b: '+esc(p.media.name||"file")+"\\uff08"+fmtMB(p.media.size)+"\\uff09</a> ";row.innerHTML="<b>"+esc(p.author||"?")+"</b> <small>"+esc(p.when||"")+"</small><br>"+esc(p.text||"")+"<br>"+fh+" <button>\\u{1f5d1} \\u3053\\u306e\\u6295\\u7a3f\\u3092\\u6d88\\u3059</button>";row.querySelector("button").addEventListener("click",function(){if(!confirm("\\u3053\\u306e\\u6295\\u7a3f\\u3068\\u30d5\\u30a1\\u30a4\\u30eb\\u3092\\u5168\\u90e8\\u6d88\\u3057\\u307e\\u3059\\u304b\\uff1f\\u5143\\u306b\\u306f\\u623b\\u305b\\u307e\\u305b\\u3093"))return;var at="";try{at=localStorage.getItem("bluetalk_admin_token")||"";}catch(e){}fetch("/btx/voom/delete",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id:p.id,admin_token:at})}).then(function(r){return r.json();}).then(function(j){if(j&&j.ok){var s2=document.getElementById("btx-voom-admin");if(s2)s2.remove();render();}else{alert("\\u6d88\\u305b\\u307e\\u305b\\u3093\\u3067\\u3057\\u305f: "+((j&&j.error)||"\\u7406\\u7531\\u4e0d\\u660e"));}}).catch(function(){alert("\\u901a\\u4fe1\\u30a8\\u30e9\\u30fc");});});list.appendChild(row);});}).catch(function(){list.textContent="\\u4e00\\u89a7\\u306e\\u53d6\\u5f97\\u306b\\u5931\\u6557\\u3057\\u307e\\u3057\\u305f";});}var mo=new MutationObserver(function(){setTimeout(render,50);});mo.observe(document.body,{childList:true,subtree:true});render();})();<\/script>`;
-var DEFAULT_VERSION = { "name": "BlueTalkX", "version": "3.99.30", "notes": ["Voom\u3092\u958B\u3044\u3066\u308B\u9593\u306F\u4E0B\u306E\u30E1\u30CB\u30E5\u30FC\u3092\u96A0\u3059\u3002\u30D7\u30ED\u30D5\u306F\u8A2D\u5B9A\u306B\u7D71\u5408(\u8A2D\u5B9A\u306E\u4E00\u756A\u4E0A\u306B\u300C\u30D7\u30ED\u30D5\u3092\u958B\u304F\u300D)", "UI\u30921\u304B\u3089\u4F5C\u308A\u76F4\u3057\u3002\u5DE6\u30E1\u30CB\u30E5\u30FC\u306F\u5EC3\u6B62\u3057\u3066\u4E0B\u306E\u30AC\u30E9\u30B9\u30C9\u30C3\u30AF(\u30C8\u30FC\u30AF\u30FB\u53CB\u3060\u3061\u30FB\u30B9\u30BF\u30F3\u30D7\u30FBVoom\u30FB\u8A2D\u5B9A\u30FB\u30D7\u30ED\u30D5\u5199\u771F)\u306B\u7D71\u4E00", "Voom\u3092\u6A2A\u30B9\u30E9\u30A4\u30C9\u5F0F\u306B(applejr\u98A8)\u30FB\u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u9032\u6357\u30D0\u30FC\u8868\u793A\u30FBPC\u306E\u4E0B\u306E\u7121\u99C4\u306A\u7A7A\u304D\u3068\u7E26\u7DDA\u3092\u524A\u9664", "\u4E0B\u306E\u30E1\u30CB\u30E5\u30FC\u30926\u30BF\u30D6\u306B(\u30C8\u30FC\u30AF\u30FB\u53CB\u3060\u3061\u30FB\u30B9\u30BF\u30F3\u30D7\u30FBVoom\u30FB\u8A2D\u5B9A\u30FB\u30D7\u30ED\u30D5)\u3002\u5E83\u544A\u306A\u3057\u30FB\u30D7\u30ED\u30D5\u306F\u5199\u771F", "\u4E0B\u306E\u30E1\u30CB\u30E5\u30FC\u30926\u30BF\u30D6\u306B(\u30C8\u30FC\u30AF\u30FB\u53CB\u3060\u3061\u30FB\u30B9\u30BF\u30F3\u30D7\u30FBVoom\u30FB\u8A2D\u5B9A\u30FB\u30D7\u30ED\u30D5)\u3002\u5E83\u544A\u306A\u3057\u30FB\u30D7\u30ED\u30D5\u306F\u5199\u771F", "UI\u3092Liquid Glass\u98A8\u306B\u5237\u65B0\u3002\u4E0B\u306B\u30C9\u30C3\u30AF\u30E1\u30CB\u30E5\u30FC(AppleJr\u98A8)\u3092\u8FFD\u52A0", "\u60C5\u5831\u30BF\u30D6\u3092\u8FFD\u52A0(\u66F4\u65B0\u5C65\u6B74\u3068\u3067\u304D\u308B\u3053\u3068)\u30FB\u3044\u307E\u516C\u958B\u4E2D\u306E\u30D0\u30FC\u30B8\u30E7\u30F3\u306F\u81EA\u52D5\u3067\u8AAD\u307F\u8FBC\u307F", "\u52D5\u753B\u306E\u914D\u4FE1\u3092\u7AEF(\u30A8\u30C3\u30B8)\u3067\u30AD\u30E3\u30C3\u30B7\u30E5\u3057\u3001\u6295\u7A3F\u4E00\u89A7\u30823\u79D2\u9593\u899A\u3048\u3066KV\u8AAD\u307F\u3092\u6E1B\u3089\u3057\u305F(\u52D5\u753B\u306E\u5F85\u3061\u6642\u9593\u5BFE\u7B56)", "\u30B3\u30E1\u30F3\u30C8\u306E\u540D\u524D\u304C\u30A2\u30AB\u30A6\u30F3\u30C8\u540D\u306B\u306A\u308B\u3088\u3046\u306B\u3057\u305F\u30FB\u30B3\u30E1\u30F3\u30C8\u4EF6\u6570\u304C\u305D\u306E\u5834\u3067\u5897\u3048\u308B\u30FB\u4E00\u6642\u505C\u6B62\u4E2D\u306F\u64CD\u4F5C\u30D0\u30FC\u3092\u6D88\u3055\u306A\u3044", "iPad\u306E2\u30DA\u30A4\u30F3(LINE\u98A8)\u3092\u672C\u7269\u306E\u30AF\u30E9\u30B9\u3067\u7D44\u307F\u76F4\u3057\u305F", "\u30B7\u30E7\u30FC\u30C8\u98A8UI(\u9752)\u30FB\u97F3\u306E\u89E3\u9320\u30FB\u5148\u982D\u304B\u3089\u518D\u751F\u30FB10\u79D2\u9001\u308A\u30FB\u30B7\u30FC\u30AF\u30D0\u30FC\u30FB\u8AAD\u307F\u8FBC\u307F\u8868\u793A\u30FB\u30AD\u30E3\u30C3\u30B7\u30E5\u9AD8\u901F\u5316\u30FBiPad 2\u30DA\u30A4\u30F3", "Voom\u306E\u52D5\u753B\u3092\u81EA\u52D5\u518D\u751F\u30FB\u30EB\u30FC\u30D7\u306B\u3057\u305F(\u898B\u3048\u3066\u3044\u308B\u30AB\u30FC\u30C9\u3060\u3051\u518D\u751F)", "\u5225\u306E\u6295\u7A3F\u3084\u30DB\u30FC\u30E0\u306B\u623B\u3063\u305F\u3068\u304D\u306B\u524D\u306E\u52D5\u753B\u304C\u6B62\u307E\u308B\u3088\u3046\u306B\u3057\u305F", "\u6587\u5B57\u3060\u3051\u306E\u6295\u7A3F\u306E\u300C\u66F8\u304B\u308C\u308B\u6F14\u51FA\u300D\u3092\u3001\u30AB\u30FC\u30C9\u304C\u898B\u3048\u305F\u3068\u304D\u306B\u5B9F\u884C\u3059\u308B\u3088\u3046\u306B\u3057\u305F", "\u52D5\u753B\u30A2\u30C3\u30D7\u30ED\u30FC\u30C9\u304C\u9032\u307E\u306A\u3044\u554F\u984C\u3092\u4FEE\u6B63(\u30C1\u30E3\u30F3\u30AF\u5927\u304D\u3055\u306E\u4E0D\u4E00\u81F4)", "\u30A2\u30C3\u30D7\u30ED\u30FC\u30C9\u306E\u9032\u6357\u3092MB\u8868\u793A\u306B\u3057\u3001\u5B89\u5B9A\u3057\u306A\u3044\u3068\u304D\u306F\u81EA\u52D5\u3067\u9001\u308A\u76F4\u3059\u3088\u3046\u306B\u3057\u305F", "Voom\u306E\u30B3\u30E1\u30F3\u30C8\u306B\u540D\u524D\u304C\u51FA\u308B\u3088\u3046\u306B\u3057\u305F(\u540D\u524D\u304C\u7A7A\u3060\u3063\u305F\u3082\u306E\u3082\u8868\u793A\u3055\u308C\u308B)", "\u901A\u8A71\u306E\u4FE1\u53F7\u304C\u5C4A\u304B\u305A\u306B\u300C\u767A\u4FE1\u4E2D/\u63A5\u7D9A\u4E2D\u300D\u3067\u6B62\u307E\u308B\u554F\u984C\u3092\u4FEE\u6B63(\u77AC\u9593\u7684\u306B\u53E4\u3044\u4E00\u89A7\u3092\u8FD4\u3059KV\u306E\u7279\u6027\u3092\u56DE\u907F)", "\u30C6\u30EC\u30D3\u96FB\u8A71\u304C\u300C\u767A\u4FE1\u4E2D/\u63A5\u7D9A\u4E2D\u300D\u3067\u6B62\u307E\u308B\u554F\u984C\u3092\u4FEE\u6B63(\u901A\u8A71\u306E\u4FE1\u53F7\u7D4C\u8DEF\u3092\u30B5\u30FC\u30D0\u30FC\u306B\u8FFD\u52A0)", "\u52D5\u753B\u306E\u30A2\u30C3\u30D7\u30ED\u30FC\u30C9\u3092\u4E26\u5217\u3067\u9001\u308B\u3088\u3046\u306B\u3057\u3066\u901F\u304F\u3057\u305F(\u6700\u59273\u500D)", "\u30A2\u30C3\u30D7\u30ED\u30FC\u30C9\u4E2D\u306E\u9032\u6357%\u3092\u8868\u793A\u3059\u308B\u3088\u3046\u306B\u3057\u305F", "\u30C1\u30E3\u30C3\u30C8\u306E\u30E1\u30C3\u30BB\u30FC\u30B8\u5185\u306EURL\u3092\u30BF\u30C3\u30D7\u3059\u308B\u3068\u958B\u3051\u308B\u3088\u3046\u306B\u3057\u305F", "\u65B0\u898F\u767B\u9332\u6642\u306E\u30D1\u30B9\u30EF\u30FC\u30C9\u304C\u4FDD\u5B58\u3055\u308C\u306A\u3044\u4E0D\u5177\u5408\u3092\u4FEE\u6B63", "\u30A2\u30C3\u30D7\u30C7\u30FC\u30C8\u901A\u77E5\u304C\u6A2A\u5411\u304D\u3067\u6D88\u3048\u308B\u554F\u984C\u3092\u4FEE\u6B63(\u30B9\u30AF\u30ED\u30FC\u30EB\u3067\u304D\u308B\u3088\u3046\u306B\u3057\u305F)", "\u30C8\u30FC\u30AF\u753B\u9762\u304B\u3089Keep\u30E1\u30E2\u3092\u958B\u3051\u308B\u30DC\u30BF\u30F3\u3092\u8FFD\u52A0", "\u52D5\u753B\u306E\u6295\u7A3F\u4E0A\u9650\u3092500MB\u306B\u4E0A\u3052\u305F", "1\u5206\u3092\u8D85\u3048\u308B\u9577\u3044\u52D5\u753B\u304CVoom\u306B\u6295\u7A3F\u3067\u304D\u306A\u304B\u3063\u305F\u306E\u3092\u4FEE\u6B63(\u4FDD\u5B58\u306E\u4ED5\u7D44\u307F\u3092\u5206\u5272\u65B9\u5F0F\u306B\u5909\u66F4)", "\u52D5\u753B\u306E\u30B7\u30FC\u30AF(\u65E9\u9001\u308A\u30FB\u9014\u4E2D\u518D\u751F)\u306B\u5BFE\u5FDC", "\u7BA1\u7406\u8005\u30DA\u30FC\u30B8\u306E\u4F1A\u8A71\u76E3\u8996\u3067\u5B9F\u969B\u306E\u30C8\u30FC\u30AF\u3068\u30E1\u30C3\u30BB\u30FC\u30B8\u3092\u898B\u3089\u308C\u308B\u3088\u3046\u306B\u3057\u305F", "\u8AA4Ban\u7533\u3057\u7ACB\u3066\u306E\u4E00\u89A7\u3068\u5BFE\u5FDC\u6E08\u307F\u64CD\u4F5C\u3092\u5B9F\u969B\u306B\u52D5\u304F\u3088\u3046\u306B\u3057\u305F", "\u7BA1\u7406\u8005\u30DA\u30FC\u30B8\u306B\u4FDD\u5B58\u5BB9\u91CF\u306E\u4F7F\u7528\u91CF\u3092\u8868\u793A\u3059\u308B\u3088\u3046\u306B\u3057\u305F", "\u7BA1\u7406\u8005\u30DA\u30FC\u30B8(/admin.html)\u3092BlueTalk\u306E\u7BA1\u7406\u8005\u30D1\u30B9\u30EF\u30FC\u30C9\u3067\u4F7F\u3048\u308B\u3088\u3046\u306B\u3057\u305F", "\u7BA1\u7406\u8005\u30DA\u30FC\u30B8\u3067\u30D1\u30B9\u30EF\u30FC\u30C9\u5909\u66F4\u30FBBan\u30FB\u8A8D\u8A3C\u30FB\u79F0\u53F7\u30FB\u5E83\u544A\u306E\u30AA\u30F3\u30AA\u30D5\u304C\u3067\u304D\u308B\u3088\u3046\u306B\u3057\u305F", "\u7BA1\u7406\u8005\u30E1\u30CB\u30E5\u30FC\u306E\u300C\u30D1\u30B9\u30EF\u30FC\u30C9\u3092\u5909\u66F4\u300D\u6B04\u304C\u8868\u793A\u3055\u308C\u3066\u3044\u306A\u304B\u3063\u305F\u306E\u3092\u4FEE\u6B63", "\u7BA1\u7406\u8005\u30E1\u30CB\u30E5\u30FC\u304C\u958B\u304B\u306A\u304B\u3063\u305F\u91CD\u5927\u30D0\u30B0\u3092\u4FEE\u6B63", "\u7BA1\u7406\u8005\u30D1\u30B9\u30EF\u30FC\u30C9\u306E\u5909\u66F4\u304C\u4FDD\u5B58\u3055\u308C\u306A\u3044\u30D0\u30B0\u3092\u4FEE\u6B63(\u30DC\u30BF\u30F3\u306E\u51E6\u7406\u304C\u672A\u63A5\u7D9A\u3060\u3063\u305F)", "\u30B3\u30E1\u30F3\u30C8\u30DC\u30BF\u30F3\u3092\u62BC\u3059\u3068\u30B3\u30E1\u30F3\u30C8\u6B04\u304C\u5FC5\u305A\u958B\u304F\u3088\u3046\u306B\u3057\u305F", "\u7BA1\u7406\u8005\u30E1\u30CB\u30E5\u30FC\u3092\u62BC\u3059\u3068\u5FC5\u305A\u958B\u304F\u3088\u3046\u306B\u3057\u305F(\u958B\u304B\u306A\u3044\u6642\u306F\u7BA1\u7406\u8005\u30DA\u30FC\u30B8\u3078)", "\u30B3\u30E1\u30F3\u30C8\u30DC\u30BF\u30F3\u3092\u62BC\u3057\u3066\u3082\u958B\u304B\u306A\u304B\u3063\u305F\u306E\u3092\u4FEE\u6B63", "Voom\u306E\u30B3\u30E1\u30F3\u30C8\u30DC\u30BF\u30F3\u304C\u898B\u306B\u304F\u304B\u3063\u305F\u306E\u3092\u76F4\u3057\u305F(\u7D75\u6587\u5B57\u30DC\u30BF\u30F3\uFF0B\u4EF6\u6570)", "\u3044\u3044\u306D\u30DC\u30BF\u30F3\u3068\u30B3\u30E1\u30F3\u30C8\u30DC\u30BF\u30F3\u304C\u62BC\u3057\u3066\u3082\u53CD\u5FDC\u3057\u306A\u304B\u3063\u305F\u306E\u3092\u4FEE\u6B63", "\u30DE\u30A4\u30DA\u30FC\u30B8\u306B\u300C\u304B\u3093\u308A\u3057\u3083\u30E1\u30CB\u30E5\u30FC\u300D\u30DC\u30BF\u30F3\u3092\u8FFD\u52A0(\u540D\u524D\u30BF\u30C3\u30D7\u3067\u3082\u958B\u304F)", "Voom\u306E\u6295\u7A3F\u306B\u6700\u59275\u500B\u307E\u3067\u30D5\u30A1\u30A4\u30EB\u3092\u4ED8\u3051\u3089\u308C\u308B(\u5F79\u5272: \u30B5\u30E0\u30CD\u30A4\u30EB/\u5185\u5BB9/\u914D\u5E03\u7269)", "\u6587\u5B57\u3060\u3051\u306E\u6295\u7A3F\u306F\u81EA\u52D5\u30671\u6587\u5B57\u305A\u3064\u66F8\u304B\u308C\u308B\u6F14\u51FA", "\u914D\u5E03\u7269\u306F\u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u30DC\u30BF\u30F3\u304B\u3089\u305D\u306E\u307E\u307E\u4FDD\u5B58\u3067\u304D\u308B", "\u30C1\u30E3\u30C3\u30C8\u306E\u30E1\u30C3\u30BB\u30FC\u30B8\u3092\u9577\u62BC\u3057\u3067\u9001\u4FE1\u53D6\u308A\u6D88\u3057(\u81EA\u5206\u306E\u306E\u307F)", "\u30C8\u30FC\u30AF\u524A\u9664\u30FB\u30B0\u30EB\u30FC\u30D7\u8131\u9000\u304C\u9577\u62BC\u3057\u30E1\u30CB\u30E5\u30FC\u304B\u3089\u767A\u52D5\u3059\u308B", "\u7BA1\u7406\u8005\u30E1\u30CB\u30E5\u30FC\u306B\u5F93\u6765\u306E\u7BA1\u7406\u8005\u30DA\u30FC\u30B8(Ban\u30FB\u30A2\u30AB\u30A6\u30F3\u30C8\u524A\u9664\u30FB\u79F0\u53F7)\u3092\u623B\u3057\u305F"], "current": ["v3.92.0: \u9001\u4FE1\u30A8\u30E9\u30FC\u6642\u306B\u672C\u5F53\u306E\u30A8\u30E9\u30FC\u5185\u5BB9\u3092\u8868\u793A+\u6B8B\u3063\u3066\u3044\u305F\u4E0A\u9650\u3082\u64A4\u53BB", "v3.91.1: \u77ED\u3044\u30E1\u30C3\u30BB\u30FC\u30B8\u3067\u6587\u5B57\u6570\u5236\u9650\u304C\u51FA\u308B\u554F\u984C\u306E\u4FEE\u6B63(\u5165\u529B\u30C1\u30A7\u30C3\u30AF\u306E\u4E0A\u9650\u3092\u64A4\u53BB)", "v3.91.0: \u77ED\u3044\u30E1\u30C3\u30BB\u30FC\u30B8\u3067\u3082\u6587\u5B57\u6570\u5236\u9650\u30A8\u30E9\u30FC\u304C\u51FA\u308B\u554F\u984C\u3092\u4FEE\u6B63(\u9001\u4FE1\u4E0A\u9650\u3092\u5927\u5E45\u7DE9\u548C)", "v3.90.0: \u7BA1\u7406\u8005\u30E1\u30CB\u30E5\u30FC\u304C\u958B\u304B\u306A\u3044\u554F\u984C\u3092\u4FEE\u6B63(\u6700\u4E0A\u4F4D\u8868\u793A+\u30C9\u30C3\u30AF\u304B\u3089\u76F4\u63A5\u547C\u3073\u51FA\u3057)", "v3.89.3: \u30C8\u30FC\u30AF\u4EE5\u5916\u306E\u30BF\u30D6\u3067\u306F\u5DE6\u306E\u30C8\u30FC\u30AF\u4E00\u89A7\u3092\u96A0\u3059", "v3.89.2: Keep\u30E1\u30E2\u306A\u3069\u5225\u30E1\u30CB\u30E5\u30FC\u3067\u306F1\u30BF\u30C3\u30D7\u30E1\u30CB\u30E5\u30FC\u3092\u51FA\u3055\u306A\u3044\u3088\u3046\u306B\u3057\u305F", "v3.89.1: \u62EC\u5F27\u629C\u3051\u3092\u4FEE\u6B63(\u30C8\u30FC\u30AF\u30E1\u30CB\u30E5\u30FC\u958B\u9589\u30C8\u30B0\u30EB\u5B8C\u5168\u7248)", "v3.89.0: \u30C8\u30FC\u30AF\u30E1\u30CB\u30E5\u30FC\u304C\u9589\u3058\u306A\u3044\u554F\u984C\u3092\u4FEE\u6B63(\u30C8\u30B0\u30EB\u5316+\u80CC\u666F\u30BF\u30C3\u30D7\u3067\u9589\u3058\u308B)", "v3.88.5: \u623B\u308B\u30DC\u30BF\u30F3\u306E\u30BB\u30EC\u30AF\u30BF\u5F15\u7528\u7B26\u3092\u4FEE\u6B63(\u69CB\u6587\u30A8\u30E9\u30FC\u89E3\u6D88)", "v3.88.4: \u5168\u753B\u9762\u753B\u9762\u7528\u306E\u623B\u308B\u30DC\u30BF\u30F3\u3092\u5E38\u8A2D+\u30C9\u30C3\u30AFCSS\u7834\u7247\u3092\u6383\u9664", "v3.88.3: \u30C9\u30C3\u30AF\u306E\u30A2\u30A4\u30B3\u30F3\u30DC\u30BF\u30F3\u3092\u7D71\u4E00\u30B5\u30A4\u30BA\u306B\u3057\u3066\u4F59\u767D\u3092\u5747\u7B49\u5316", "v3.88.2: \u30DE\u30A4\u30DA\u30FC\u30B8(\u30D7\u30ED\u30D5\u30A3\u30FC\u30EB)\u3092\u5168\u753B\u9762\u8868\u793A\u306B\u3057\u305F", "v3.88.1: \u30D7\u30ED\u30D5\u30DC\u30BF\u30F3\u3092\u8A2D\u5B9A\u3067\u306F\u306A\u304F\u30D7\u30ED\u30D5\u30A3\u30FC\u30EB\u753B\u9762\u3092\u76F4\u63A5\u958B\u304F\u3088\u3046\u306B\u4FEE\u6B63", "v3.88.0: \u30C8\u30FC\u30AF\u4E00\u89A7\u30D8\u30C3\u30C0\u30FC\u306B\u30D7\u30ED\u30D5\u30A3\u30FC\u30EB\u30DC\u30BF\u30F3(\u81EA\u5206\u306E\u30A2\u30A4\u30B3\u30F3\u8868\u793A\u30FB1\u30BF\u30C3\u30D7\u3067\u958B\u304F)", "v3.87.0: Voom\u3092\u9589\u3058\u305F\u5F8C\u306B\u5DE6\u306E\u30C8\u30FC\u30AF\u4E00\u89A7\u304C\u6D88\u3048\u308B\u554F\u984C\u3092\u81EA\u52D5\u4FEE\u5FA9", "v3.86.2: \u62DB\u5019\u30D4\u30C3\u30AB\u30FC\u306E\u6539\u884C\u30B3\u30FC\u30C9\u51E6\u7406\u3092\u4FEE\u6B63", "v3.86.1: 1\u30BF\u30C3\u30D7\u30E1\u30CB\u30E5\u30FC+\u30B0\u30EB\u30FC\u30D7\u5F8C\u304B\u3089\u62DB\u5F85(\u30EF\u30A4\u30E4JS\u5B8C\u5168\u4FEE\u5FA9)", "v3.86.0: \u30C1\u30E3\u30C3\u30C8\u540D\u30921\u30BF\u30C3\u30D7\u3067\u30E1\u30CB\u30E5\u30FC\u8868\u793A+\u30B0\u30EB\u30FC\u30D7\u306B\u5F8C\u304B\u3089\u30E1\u30F3\u30D0\u30FC\u62DB\u5F85", "v3.85.5: \u30BB\u30EC\u30AF\u30BF\u306E\u30AF\u30A9\u30FC\u30C8\u5D29\u308C\u3092\u89E3\u6D88(\u69CB\u6587\u30A8\u30E9\u30FC\u5B8C\u5168\u4FEE\u6B63)", "v3.85.4: Voom\u91CD\u8907\u89E3\u6D88+\u30C9\u30C3\u30AF\u4E26\u3073\u9806\u3092\u30C8\u30FC\u30AF/\u53CB\u3060\u3061/Voom/\u30B9\u30BF\u30F3\u30D7/\u8A2D\u5B9A\u306B\u56FA\u5B9A", "v3.85.3: \u30C9\u30C3\u30AF\u3092\u30A2\u30A4\u30B3\u30F3\u306E\u307F\u306B\u3057\u305F(\u7D14\u6B63\u30DC\u30BF\u30F3\u306E\u6587\u5B57\u3092\u975E\u8868\u793A)", "v3.85.2: \u30EF\u30A4\u30E4JS\u306E\u9589\u3058\u30D6\u30E9\u30B1\u30C3\u30C8\u4FEE\u6B63(\u69CB\u6587\u30A8\u30E9\u30FC\u5B8C\u5168\u89E3\u6D88)", "v3.85.1: \u30EF\u30A4\u30E4JS\u9589\u3058\u30BF\u30B0\u4FEE\u5FA9(\u6839\u672C\u539F\u56E0)+\u7D14\u6B63\u30DC\u30BF\u30F3\u3092\u30C9\u30C3\u30AF\u3078\u79FB\u52D5\u3059\u308B\u65B9\u5F0F", "v3.85.0: \u524D\u306E\u4E0B\u30C9\u30C3\u30AF\u306B\u623B\u3057\u305F+\u62BC\u305B\u306A\u3044\u30D0\u30B0\u3092\u30A8\u30F3\u30B8\u30F3\u3067\u4FEE\u5FA9+\u4E0B\u90E8\u306E\u30B3\u30FC\u30C9\u8868\u793A\u3092\u5EC3\u6B62", "v3.84.2: \u62BC\u305B\u306A\u3044\u30D0\u30B0\u3092JS\u30A8\u30F3\u30B8\u30F3\u3067\u6839\u672C\u4FEE\u5FA9(\u8986\u3044\u304B\u3076\u3055\u308A\u89E3\u9664+\u53CD\u5FDC\u78BA\u8A8D+\u81EA\u52D5\u518D\u9001)", "v3.84.1: \u30C9\u30C3\u30AFCSS\u3092\u30DA\u30FC\u30B8\u6700\u5F8C\u5C3E\u306B\u5DEE\u3057\u66FF\u3048(\u7E26\u4E26\u3073\u5D29\u308C\u3092\u4FEE\u6B63\u30FB\u6A2A\u4E26\u3073\u78BA\u5B9A)", "v3.84.0: \u30A2\u30D7\u30EA\u672C\u4F53\u306E\u30CA\u30D3\u3092\u305D\u306E\u307E\u307E\u4E0B\u30C9\u30C3\u30AF\u306B\u5909\u5F62(\u62BC\u305B\u306A\u3044\u554F\u984C\u306E\u6839\u672C\u89E3\u6C7A)", "v3.83.4: \u30A2\u30A4\u30B3\u30F3\u304C\u62BC\u305B\u306A\u3044\u554F\u984C\u3092\u4FEE\u6B63(\u30AF\u30EA\u30C3\u30AF\u59D4\u8B72+\u6700\u4E0A\u4F4D\u8868\u793A)", "v3.83.3: \u30C9\u30C3\u30AF\u306E\u6587\u5B57\u3092\u6D88\u3057\u3066\u30A2\u30A4\u30B3\u30F3\u306E\u307F\u306B\u3057\u305F", "v3.83.2: \u62BC\u305B\u306A\u3044\u554F\u984C\u4FEE\u6B63(sync\u6C38\u4E45\u5316)+iPad\u306F\u30C9\u30C3\u30AF\u3092\u5DE6\u30DA\u30A4\u30F3\u5185\u3078", "v3.83.1: UI\u306ECSS\u3068\u30C9\u30C3\u30AF\u3092\u30DA\u30FC\u30B8\u306EHTML\u306B\u76F4\u63A5\u66F8\u304D\u8FBC\u3093\u3060\u3002JS\u304C\u8AAD\u3081\u306A\u304F\u3066\u3082\u898B\u305F\u76EE\u304C\u5B8C\u6210\u3059\u308B", "v3.82.0: UI(\u30C9\u30C3\u30AF\u30FB\u8272\u30FB\u30B9\u30E9\u30A4\u30C9)\u3092\u30DA\u30FC\u30B8\u306B\u76F4\u63A5\u57CB\u3081\u8FBC\u3093\u3060\u3002\u5916\u90E8JS\u306F\u6A5F\u80FD\u3060\u3051\u306B\u30B9\u30EA\u30E0\u5316", "v3.81.1: \u4E0B\u304B\u3089\u51FA\u308B\u30E1\u30CB\u30E5\u30FC(\u30E1\u30F3\u30D0\u30FC\u3092\u898B\u308B\u306A\u3069)\u3092\u958B\u3044\u3066\u308B\u9593\u306F\u4E0B\u306E\u30C9\u30C3\u30AF\u3092\u96A0\u3057\u3066\u3001\u30DC\u30BF\u30F3\u304C\u62BC\u305B\u308B\u3088\u3046\u306B\u3057\u305F", "v3.81.0: \u307E\u3060\u898B\u306B\u304F\u304B\u3063\u305F\u6587\u5B57(\u6642\u523B\u30FB\u30C8\u30FC\u30AF\u4E00\u89A7\u30FB\u5165\u529B\u6B04\u30FB\u30E1\u30CB\u30E5\u30FC)\u3092\u3055\u3089\u306B\u660E\u308B\u304F\u3057\u305F\u3002\u8272\u306E\u5143(\u5909\u6570)\u304B\u3089\u76F4\u3057\u305F\u306E\u3067\u5168\u4F53\u304C\u8AAD\u3081\u308B", "v3.80.0: \u8A2D\u5B9A\u306E\u4E2D\u306E\u6587\u5B57\u304C\u8AAD\u3081\u308B\u3088\u3046\u306B\u306A\u3063\u305F(\u767D\u3044\u753B\u9762\u306B\u306F\u6FC3\u3044\u6587\u5B57)\u30FB\u30C1\u30E3\u30C3\u30C8\u306E\u6642\u9593\u3084\u5165\u529B\u6B04\u306E\u8584\u3044\u6587\u5B57\u3092\u660E\u308B\u304F\u3057\u305F", "v3.79.0: \u5165\u529B\u6B04\u304C\u4E0B\u306E\u30E1\u30CB\u30E5\u30FC\u306B\u96A0\u308C\u306A\u3044\u3088\u3046\u306B\u306A\u3063\u305F\u30FB\u9577\u3044\u540D\u524D\u306E\u8868\u793A\u5D29\u308C\u3092\u76F4\u3057\u305F\u30FB\u30E1\u30C3\u30BB\u30FC\u30B8\u5185\u30EA\u30F3\u30AF\u3092\u898B\u3084\u3059\u304F", "v3.78.0: \u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u306F\u300C\u3064\u3044\u304B\u65B9\u5F0F\u300D\u306B\u306A\u3063\u305F\u3002\u65B0\u3057\u3044\u52D5\u753B\u3060\u3051\u81EA\u52D5\u3067\u843D\u3068\u3059\u30FB\u6301\u3063\u3066\u308B\u52D5\u753B\u306F\u518D\u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u3057\u306A\u3044", "v3.77.0: \u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u3057\u305F\u52D5\u753B\u304C\u518D\u8D77\u52D5\u3067\u6D88\u3048\u308B\u539F\u56E0(Voom\u30AD\u30E3\u30C3\u30B7\u30E5\u306E\u5168\u524A\u9664)\u3092\u4FEE\u7406\u30FB\u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u306F\u78BA\u5B9F\u306B\u4FDD\u5B58\u30FB\u518D\u751F\u306E\u4E71\u308C\u3092\u4FEE\u6B63", "v3.76.2: \u300C\u5168\u90E8\u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u300D\u3092\u62BC\u3057\u305F\u3089\u3059\u3050\u59CB\u307E\u308B\u3088\u3046\u306B\u306A\u3063\u305F\u30FB\u9032\u307E\u306A\u3044\u539F\u56E0\u3092\u4FEE\u6B63\u30FB\u6D88\u3048\u305F\u53E4\u3044\u5199\u771F3\u4EF6\u306E\u30A8\u30E9\u30FC\u53C2\u7167\u3092\u9664\u53BB", "v3.76.1: \u8A2D\u5B9A\u753B\u9762\u304C\u4E0B\u306E\u30E1\u30CB\u30E5\u30FC\u3068\u91CD\u306A\u3089\u306A\u304F\u306A\u3063\u305F\u30FB\u6587\u5B57\u3092\u6FC3\u304F\u3057\u3066\u898B\u3084\u3059\u304F\u30FB\u9078\u629E\u4E2D\u306E\u30BF\u30D6\u306F1\u3064\u3060\u3051\u5149\u308B", "v3.76.0: Voom\u4E2D\u306F\u30E1\u30CB\u30E5\u30FC\u975E\u8868\u793A\u30FB\u30D7\u30ED\u30D5\u3092\u8A2D\u5B9A\u306B\u7D71\u5408\u3057\u3066\u30E1\u30CB\u30E5\u30FC\u306F5\u30BF\u30D6\u306B", "v3.75.0: UI\u5B8C\u5168\u30EA\u30CB\u30E5\u30FC\u30A2\u30EB\u3002\u5DE6\u30E1\u30CB\u30E5\u30FC\u3092\u5EC3\u6B62\u3057\u3066\u4E0B\u306E\u30C9\u30C3\u30AF\u306B\u3002\u30D7\u30ED\u30D5\u306F\u5199\u771F\u304C\u51FA\u308B", "v3.74.0: Voom\u304C\u6A2A\u306B\u30B9\u30E9\u30A4\u30C9\u3067\u304D\u308B\u3088\u3046\u306B\u306A\u3063\u305F\u30FB\u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u306E\u9032\u6357\u304C\u30D0\u30FC\u3067\u898B\u3048\u308B\u30FBPC\u306E\u7121\u99C4\u306A\u7A7A\u304D\u3084\u7DDA\u3092\u524A\u9664", "v3.73.1: \u30C9\u30C3\u30AF\u306E\u6587\u5B57\u3068\u30A2\u30A4\u30B3\u30F3\u3092\u5927\u304D\u304F\u3057\u3066\u898B\u3084\u3059\u304F\u3057\u305F", "v3.73.0: \u30C9\u30C3\u30AF\u30926\u30BF\u30D6\u306B\u518D\u69CB\u6210\u3002\u8A2D\u5B9A\u30BF\u30D6\u65B0\u8A2D\u30FB\u30D7\u30ED\u30D5\u306F\u5199\u771F\u30FB\u5E83\u544A\u7CFB\u306F\u30C9\u30C3\u30AF\u306B\u51FA\u306A\u3044", "v3.73.0: \u30C9\u30C3\u30AF\u30926\u30BF\u30D6\u306B\u518D\u69CB\u6210\u3002\u8A2D\u5B9A\u30BF\u30D6\u65B0\u8A2D\u30FB\u30D7\u30ED\u30D5\u306F\u5199\u771F\u30FB\u5E83\u544A\u7CFB\u306F\u30C9\u30C3\u30AF\u306B\u51FA\u306A\u3044", "v3.72.0: UI\u3092Liquid Glass\u98A8\u306B\u5237\u65B0\u3002\u30E1\u30CB\u30E5\u30FC\u304C\u753B\u9762\u4E0B\u306E\u6D6E\u3044\u305F\u30AC\u30E9\u30B9\u30C9\u30C3\u30AF\u306B\u306A\u3063\u305F(Voom\u4E2D\u306F\u96A0\u308C\u308B)", "v3.63.0: Voom\u306E\u52D5\u753B\u3092\u3059\u3050\u8AAD\u307F\u59CB\u3081\u308B\u3002\u8A2D\u5B9A\u306E\u300C\u5148\u8AAD\u307F\u300D\u30AA\u30F3\u3067\u518D\u751F\u4E2D\u306B\u6B62\u307E\u308A\u306B\u304F\u304F\u306A\u308B(\u901A\u4FE1\u91CF\u306F\u5897\u3048\u308B)", "v3.62.1: \u7BA1\u7406\u8005\u30E1\u30CB\u30E5\u30FC\u306B\u300C\u524A\u9664\u6E08\u307F\u30A2\u30AB\u30A6\u30F3\u30C8\u306E\u5FA9\u65E7\u300D\u3092\u8FFD\u52A0\u3057\u305F(\u4E00\u89A7\u30FB\u540D\u524D/ID\u5FA9\u65E7\u30FB\u5FA9\u65E7\u5F8C\u306E\u30D1\u30B9\u30EF\u30FC\u30C9\u8868\u793A)", "v3.62.0: \u30A2\u30AB\u30A6\u30F3\u30C8\u3092\u524A\u9664\u3057\u3066\u308230\u65E5\u4EE5\u5185\u306A\u3089\u7BA1\u7406\u8005\u304C\u5FA9\u65E7\u3067\u304D\u308B\u3088\u3046\u306B\u3057\u305F\u3002\u524A\u9664\u3055\u308C\u3066\u3044\u306A\u3044\u306E\u306B\u300C\u524A\u9664\u3055\u308C\u307E\u3057\u305F\u300D\u8868\u793A\u304C\u51FA\u308B\u554F\u984C\u3092\u4FEE\u6B63", "v3.52.9: \u4FDD\u5B58\u304C\u59CB\u307E\u3089\u306A\u3044\u554F\u984C\u3092\u76F4\u3057\u305F\u3002\u5909\u63DB\u304C\u7D42\u308F\u3063\u305F\u3089\u300C\u4FDD\u5B58\u3059\u308B\u300D\u3092\u62BC\u3059\u65B9\u5F0F\u306B\u5909\u66F4(iPhone\u5BFE\u5FDC)", "v3.61.0: \u30B9\u30BF\u30F3\u30D7\u4FDD\u5B58\u3092bluechatx\u6642\u4EE3\u306E\u4ED5\u7D44\u307F\u306B\u623B\u3057\u305F(\u5909\u63DB\u306A\u3057\u30FB\u5143\u306E\u307E\u307E\u7AEF\u672B\u3078\u4FDD\u5B58\u30FB\u52D5\u304F\u30B9\u30BF\u30F3\u30D7\u3082\u52D5\u304F)", "v3.52.8: \u52D5\u304F\u30B9\u30BF\u30F3\u30D7\u3092\u9577\u62BC\u3057\u3067GIF\u4FDD\u5B58\u3067\u304D\u308B\u3088\u3046\u306B\u3057\u305F", "v3.52.5: \u30C1\u30E3\u30C3\u30C8\u306E\u672C\u6587\u30927\u884C\u307E\u3067\u306B\u5236\u9650\uFF08\u524D\u306E\u9577\u3044\u30E1\u30C3\u30BB\u30FC\u30B8\u30827\u884C\u76EE\u307E\u3067\u8868\u793A\uFF09", "iPad\u306E2\u30DA\u30A4\u30F3\u3092\u53D6\u308A\u6D88\u3057\u3066\u524D\u306EUI\u306B\u623B\u3057\u305F(\u30DE\u30A4\u30DA\u30FC\u30B8\u304C\u5D29\u308C\u308B\u305F\u3081)", "\u56DE\u7DDA(IP)\u30D6\u30ED\u30C3\u30AF\u3092\u8FFD\u52A0\u3002\u5C0F\u3055\u3044\u300C\u81EA\u5DF1\u8CAC\u4EFB\u3067\u5229\u7528\u3059\u308B\u300D\u3067\u7D9A\u3051\u3089\u308C\u308B\u3002\u7406\u7531\u306F /block \u306B\u8AAC\u660E", "iPad\u306E2\u30DA\u30A4\u30F3\u3067\u30DE\u30A4\u30DA\u30FC\u30B8\u304C\u6E83\u308C\u308B\u554F\u984C\u3092\u76F4\u3057\u307E\u3057\u305F(\u5217\u3092\u5E83\u3052\u3066\u6587\u5B57\u306E\u305F\u305F\u307F\u8FBC\u307F\u3092\u9632\u3050)", "Keep\u30DC\u30BF\u30F3\u304C\u4E00\u89A7\u306E\u6700\u5F8C\u306E\u884C\u306B\u91CD\u306A\u308B\u554F\u984C\u3092\u76F4\u3057\u307E\u3057\u305F(\u5148\u982D\u306B\u79FB\u52D5)", "\u30C8\u30FC\u30AF\u3092\u9078\u3093\u3067\u3044\u306A\u3044\u3068\u304D\u306F\u5165\u529B\u6B04\u3092\u96A0\u3059\u3088\u3046\u306B\u3057\u307E\u3057\u305F", "Voom\u306E\u52D5\u753B\u306E\u7F6E\u304D\u5834\u3092KV(1GB)\u304B\u3089D1(5GB)\u3078\u5F15\u3063\u8D8A\u3057\u3002\u53E4\u3044\u52D5\u753B\u306FKV\u304B\u3089\u8AAD\u3080\u306E\u3067\u305D\u306E\u307E\u307E\u898B\u3089\u308C\u308B", "\u30B3\u30E1\u30F3\u30C8\u9001\u4FE1\u304C\u5225\u306E\u5834\u6240\u304B\u3089\u547C\u3093\u3067\u3044\u3066\u540D\u524D\u304C\u7A7A\u306B\u306A\u3063\u3066\u3044\u305F\u306E\u3092\u76F4\u3057\u305F\u3002\u540D\u524D\u304C\u7121\u3044\u3068\u304D\u306F\u9001\u3089\u305A\u306B\u9078\u3093\u3067\u3082\u3089\u3046", "\u6614\u306E\u30B3\u30E1\u30F3\u30C8\u3092\u300C\u540D\u7121\u3057\uFF08\u6614\u306E\u6295\u7A3F\uFF09\u300D\u3068\u8868\u793A\u3057\u3066\u3001\u76F4\u305B\u306A\u3044\u3082\u306E\u3060\u3068\u308F\u304B\u308B\u3088\u3046\u306B\u3057\u305F", "\u30B3\u30E1\u30F3\u30C8\u306E\u540D\u524D\u3067\u4ED6\u306E\u4EBA\u3092\u62FE\u308F\u306A\u3044\u3088\u3046\u306B\u3057\u305F(\u30A2\u30D7\u30EA\u672C\u4F53\u306E\u5024\u3092\u6700\u512A\u5148\u30FB\u5B9F\u5728\u3059\u308BID\u3060\u3051\u3092\u4FDD\u5B58)", "\u30B3\u30E1\u30F3\u30C8\u306E\u540D\u524D\u304C\u300C\u540D\u7121\u3057\u300D\u306B\u306A\u308B\u554F\u984C\u3092\u6839\u6CBB\u3002\u521D\u3081\u3066\u306E1\u56DE\u3060\u3051\u300C\u3060\u308C\u3068\u3057\u3066\u9001\u308B\u304B\u300D\u3092\u9078\u3076\u3068\u3001\u4EE5\u5F8C\u306F\u81EA\u52D5\u3067\u540D\u524D\u304C\u5165\u308B", "\u60C5\u5831\u30BF\u30D6\u3092\u8FFD\u52A0(\u66F4\u65B0\u5C65\u6B74\u3068\u3067\u304D\u308B\u3053\u3068)\u3002\u3044\u307E\u516C\u958B\u4E2D\u306E\u30D0\u30FC\u30B8\u30E7\u30F3\u306F\u81EA\u52D5\u3067\u8AAD\u307F\u8FBC\u307F\u3001\u305D\u308C\u3088\u308A\u524D\u306F\u62BC\u3057\u305F\u3068\u304D\u3060\u3051\u958B\u304F", "\u52D5\u753B\u306E\u914D\u4FE1\u3092\u7AEF(\u30A8\u30C3\u30B8)\u3067\u30AD\u30E3\u30C3\u30B7\u30E5\u3057\u3001\u6295\u7A3F\u4E00\u89A7\u30823\u79D2\u9593\u899A\u3048\u308B\u3088\u3046\u306B\u3057\u305F", "\u30B3\u30E1\u30F3\u30C8\u306E\u540D\u524D\u304C\u30A2\u30AB\u30A6\u30F3\u30C8\u540D\u306B\u306A\u308B\u3088\u3046\u306B\u3057\u305F"] };
+var DEFAULT_VERSION = { "name": "BlueTalkX", "version": "3.99.31", "notes": ["Voom\u3092\u958B\u3044\u3066\u308B\u9593\u306F\u4E0B\u306E\u30E1\u30CB\u30E5\u30FC\u3092\u96A0\u3059\u3002\u30D7\u30ED\u30D5\u306F\u8A2D\u5B9A\u306B\u7D71\u5408(\u8A2D\u5B9A\u306E\u4E00\u756A\u4E0A\u306B\u300C\u30D7\u30ED\u30D5\u3092\u958B\u304F\u300D)", "UI\u30921\u304B\u3089\u4F5C\u308A\u76F4\u3057\u3002\u5DE6\u30E1\u30CB\u30E5\u30FC\u306F\u5EC3\u6B62\u3057\u3066\u4E0B\u306E\u30AC\u30E9\u30B9\u30C9\u30C3\u30AF(\u30C8\u30FC\u30AF\u30FB\u53CB\u3060\u3061\u30FB\u30B9\u30BF\u30F3\u30D7\u30FBVoom\u30FB\u8A2D\u5B9A\u30FB\u30D7\u30ED\u30D5\u5199\u771F)\u306B\u7D71\u4E00", "Voom\u3092\u6A2A\u30B9\u30E9\u30A4\u30C9\u5F0F\u306B(applejr\u98A8)\u30FB\u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u9032\u6357\u30D0\u30FC\u8868\u793A\u30FBPC\u306E\u4E0B\u306E\u7121\u99C4\u306A\u7A7A\u304D\u3068\u7E26\u7DDA\u3092\u524A\u9664", "\u4E0B\u306E\u30E1\u30CB\u30E5\u30FC\u30926\u30BF\u30D6\u306B(\u30C8\u30FC\u30AF\u30FB\u53CB\u3060\u3061\u30FB\u30B9\u30BF\u30F3\u30D7\u30FBVoom\u30FB\u8A2D\u5B9A\u30FB\u30D7\u30ED\u30D5)\u3002\u5E83\u544A\u306A\u3057\u30FB\u30D7\u30ED\u30D5\u306F\u5199\u771F", "\u4E0B\u306E\u30E1\u30CB\u30E5\u30FC\u30926\u30BF\u30D6\u306B(\u30C8\u30FC\u30AF\u30FB\u53CB\u3060\u3061\u30FB\u30B9\u30BF\u30F3\u30D7\u30FBVoom\u30FB\u8A2D\u5B9A\u30FB\u30D7\u30ED\u30D5)\u3002\u5E83\u544A\u306A\u3057\u30FB\u30D7\u30ED\u30D5\u306F\u5199\u771F", "UI\u3092Liquid Glass\u98A8\u306B\u5237\u65B0\u3002\u4E0B\u306B\u30C9\u30C3\u30AF\u30E1\u30CB\u30E5\u30FC(AppleJr\u98A8)\u3092\u8FFD\u52A0", "\u60C5\u5831\u30BF\u30D6\u3092\u8FFD\u52A0(\u66F4\u65B0\u5C65\u6B74\u3068\u3067\u304D\u308B\u3053\u3068)\u30FB\u3044\u307E\u516C\u958B\u4E2D\u306E\u30D0\u30FC\u30B8\u30E7\u30F3\u306F\u81EA\u52D5\u3067\u8AAD\u307F\u8FBC\u307F", "\u52D5\u753B\u306E\u914D\u4FE1\u3092\u7AEF(\u30A8\u30C3\u30B8)\u3067\u30AD\u30E3\u30C3\u30B7\u30E5\u3057\u3001\u6295\u7A3F\u4E00\u89A7\u30823\u79D2\u9593\u899A\u3048\u3066KV\u8AAD\u307F\u3092\u6E1B\u3089\u3057\u305F(\u52D5\u753B\u306E\u5F85\u3061\u6642\u9593\u5BFE\u7B56)", "\u30B3\u30E1\u30F3\u30C8\u306E\u540D\u524D\u304C\u30A2\u30AB\u30A6\u30F3\u30C8\u540D\u306B\u306A\u308B\u3088\u3046\u306B\u3057\u305F\u30FB\u30B3\u30E1\u30F3\u30C8\u4EF6\u6570\u304C\u305D\u306E\u5834\u3067\u5897\u3048\u308B\u30FB\u4E00\u6642\u505C\u6B62\u4E2D\u306F\u64CD\u4F5C\u30D0\u30FC\u3092\u6D88\u3055\u306A\u3044", "iPad\u306E2\u30DA\u30A4\u30F3(LINE\u98A8)\u3092\u672C\u7269\u306E\u30AF\u30E9\u30B9\u3067\u7D44\u307F\u76F4\u3057\u305F", "\u30B7\u30E7\u30FC\u30C8\u98A8UI(\u9752)\u30FB\u97F3\u306E\u89E3\u9320\u30FB\u5148\u982D\u304B\u3089\u518D\u751F\u30FB10\u79D2\u9001\u308A\u30FB\u30B7\u30FC\u30AF\u30D0\u30FC\u30FB\u8AAD\u307F\u8FBC\u307F\u8868\u793A\u30FB\u30AD\u30E3\u30C3\u30B7\u30E5\u9AD8\u901F\u5316\u30FBiPad 2\u30DA\u30A4\u30F3", "Voom\u306E\u52D5\u753B\u3092\u81EA\u52D5\u518D\u751F\u30FB\u30EB\u30FC\u30D7\u306B\u3057\u305F(\u898B\u3048\u3066\u3044\u308B\u30AB\u30FC\u30C9\u3060\u3051\u518D\u751F)", "\u5225\u306E\u6295\u7A3F\u3084\u30DB\u30FC\u30E0\u306B\u623B\u3063\u305F\u3068\u304D\u306B\u524D\u306E\u52D5\u753B\u304C\u6B62\u307E\u308B\u3088\u3046\u306B\u3057\u305F", "\u6587\u5B57\u3060\u3051\u306E\u6295\u7A3F\u306E\u300C\u66F8\u304B\u308C\u308B\u6F14\u51FA\u300D\u3092\u3001\u30AB\u30FC\u30C9\u304C\u898B\u3048\u305F\u3068\u304D\u306B\u5B9F\u884C\u3059\u308B\u3088\u3046\u306B\u3057\u305F", "\u52D5\u753B\u30A2\u30C3\u30D7\u30ED\u30FC\u30C9\u304C\u9032\u307E\u306A\u3044\u554F\u984C\u3092\u4FEE\u6B63(\u30C1\u30E3\u30F3\u30AF\u5927\u304D\u3055\u306E\u4E0D\u4E00\u81F4)", "\u30A2\u30C3\u30D7\u30ED\u30FC\u30C9\u306E\u9032\u6357\u3092MB\u8868\u793A\u306B\u3057\u3001\u5B89\u5B9A\u3057\u306A\u3044\u3068\u304D\u306F\u81EA\u52D5\u3067\u9001\u308A\u76F4\u3059\u3088\u3046\u306B\u3057\u305F", "Voom\u306E\u30B3\u30E1\u30F3\u30C8\u306B\u540D\u524D\u304C\u51FA\u308B\u3088\u3046\u306B\u3057\u305F(\u540D\u524D\u304C\u7A7A\u3060\u3063\u305F\u3082\u306E\u3082\u8868\u793A\u3055\u308C\u308B)", "\u901A\u8A71\u306E\u4FE1\u53F7\u304C\u5C4A\u304B\u305A\u306B\u300C\u767A\u4FE1\u4E2D/\u63A5\u7D9A\u4E2D\u300D\u3067\u6B62\u307E\u308B\u554F\u984C\u3092\u4FEE\u6B63(\u77AC\u9593\u7684\u306B\u53E4\u3044\u4E00\u89A7\u3092\u8FD4\u3059KV\u306E\u7279\u6027\u3092\u56DE\u907F)", "\u30C6\u30EC\u30D3\u96FB\u8A71\u304C\u300C\u767A\u4FE1\u4E2D/\u63A5\u7D9A\u4E2D\u300D\u3067\u6B62\u307E\u308B\u554F\u984C\u3092\u4FEE\u6B63(\u901A\u8A71\u306E\u4FE1\u53F7\u7D4C\u8DEF\u3092\u30B5\u30FC\u30D0\u30FC\u306B\u8FFD\u52A0)", "\u52D5\u753B\u306E\u30A2\u30C3\u30D7\u30ED\u30FC\u30C9\u3092\u4E26\u5217\u3067\u9001\u308B\u3088\u3046\u306B\u3057\u3066\u901F\u304F\u3057\u305F(\u6700\u59273\u500D)", "\u30A2\u30C3\u30D7\u30ED\u30FC\u30C9\u4E2D\u306E\u9032\u6357%\u3092\u8868\u793A\u3059\u308B\u3088\u3046\u306B\u3057\u305F", "\u30C1\u30E3\u30C3\u30C8\u306E\u30E1\u30C3\u30BB\u30FC\u30B8\u5185\u306EURL\u3092\u30BF\u30C3\u30D7\u3059\u308B\u3068\u958B\u3051\u308B\u3088\u3046\u306B\u3057\u305F", "\u65B0\u898F\u767B\u9332\u6642\u306E\u30D1\u30B9\u30EF\u30FC\u30C9\u304C\u4FDD\u5B58\u3055\u308C\u306A\u3044\u4E0D\u5177\u5408\u3092\u4FEE\u6B63", "\u30A2\u30C3\u30D7\u30C7\u30FC\u30C8\u901A\u77E5\u304C\u6A2A\u5411\u304D\u3067\u6D88\u3048\u308B\u554F\u984C\u3092\u4FEE\u6B63(\u30B9\u30AF\u30ED\u30FC\u30EB\u3067\u304D\u308B\u3088\u3046\u306B\u3057\u305F)", "\u30C8\u30FC\u30AF\u753B\u9762\u304B\u3089Keep\u30E1\u30E2\u3092\u958B\u3051\u308B\u30DC\u30BF\u30F3\u3092\u8FFD\u52A0", "\u52D5\u753B\u306E\u6295\u7A3F\u4E0A\u9650\u3092500MB\u306B\u4E0A\u3052\u305F", "1\u5206\u3092\u8D85\u3048\u308B\u9577\u3044\u52D5\u753B\u304CVoom\u306B\u6295\u7A3F\u3067\u304D\u306A\u304B\u3063\u305F\u306E\u3092\u4FEE\u6B63(\u4FDD\u5B58\u306E\u4ED5\u7D44\u307F\u3092\u5206\u5272\u65B9\u5F0F\u306B\u5909\u66F4)", "\u52D5\u753B\u306E\u30B7\u30FC\u30AF(\u65E9\u9001\u308A\u30FB\u9014\u4E2D\u518D\u751F)\u306B\u5BFE\u5FDC", "\u7BA1\u7406\u8005\u30DA\u30FC\u30B8\u306E\u4F1A\u8A71\u76E3\u8996\u3067\u5B9F\u969B\u306E\u30C8\u30FC\u30AF\u3068\u30E1\u30C3\u30BB\u30FC\u30B8\u3092\u898B\u3089\u308C\u308B\u3088\u3046\u306B\u3057\u305F", "\u8AA4Ban\u7533\u3057\u7ACB\u3066\u306E\u4E00\u89A7\u3068\u5BFE\u5FDC\u6E08\u307F\u64CD\u4F5C\u3092\u5B9F\u969B\u306B\u52D5\u304F\u3088\u3046\u306B\u3057\u305F", "\u7BA1\u7406\u8005\u30DA\u30FC\u30B8\u306B\u4FDD\u5B58\u5BB9\u91CF\u306E\u4F7F\u7528\u91CF\u3092\u8868\u793A\u3059\u308B\u3088\u3046\u306B\u3057\u305F", "\u7BA1\u7406\u8005\u30DA\u30FC\u30B8(/admin.html)\u3092BlueTalk\u306E\u7BA1\u7406\u8005\u30D1\u30B9\u30EF\u30FC\u30C9\u3067\u4F7F\u3048\u308B\u3088\u3046\u306B\u3057\u305F", "\u7BA1\u7406\u8005\u30DA\u30FC\u30B8\u3067\u30D1\u30B9\u30EF\u30FC\u30C9\u5909\u66F4\u30FBBan\u30FB\u8A8D\u8A3C\u30FB\u79F0\u53F7\u30FB\u5E83\u544A\u306E\u30AA\u30F3\u30AA\u30D5\u304C\u3067\u304D\u308B\u3088\u3046\u306B\u3057\u305F", "\u7BA1\u7406\u8005\u30E1\u30CB\u30E5\u30FC\u306E\u300C\u30D1\u30B9\u30EF\u30FC\u30C9\u3092\u5909\u66F4\u300D\u6B04\u304C\u8868\u793A\u3055\u308C\u3066\u3044\u306A\u304B\u3063\u305F\u306E\u3092\u4FEE\u6B63", "\u7BA1\u7406\u8005\u30E1\u30CB\u30E5\u30FC\u304C\u958B\u304B\u306A\u304B\u3063\u305F\u91CD\u5927\u30D0\u30B0\u3092\u4FEE\u6B63", "\u7BA1\u7406\u8005\u30D1\u30B9\u30EF\u30FC\u30C9\u306E\u5909\u66F4\u304C\u4FDD\u5B58\u3055\u308C\u306A\u3044\u30D0\u30B0\u3092\u4FEE\u6B63(\u30DC\u30BF\u30F3\u306E\u51E6\u7406\u304C\u672A\u63A5\u7D9A\u3060\u3063\u305F)", "\u30B3\u30E1\u30F3\u30C8\u30DC\u30BF\u30F3\u3092\u62BC\u3059\u3068\u30B3\u30E1\u30F3\u30C8\u6B04\u304C\u5FC5\u305A\u958B\u304F\u3088\u3046\u306B\u3057\u305F", "\u7BA1\u7406\u8005\u30E1\u30CB\u30E5\u30FC\u3092\u62BC\u3059\u3068\u5FC5\u305A\u958B\u304F\u3088\u3046\u306B\u3057\u305F(\u958B\u304B\u306A\u3044\u6642\u306F\u7BA1\u7406\u8005\u30DA\u30FC\u30B8\u3078)", "\u30B3\u30E1\u30F3\u30C8\u30DC\u30BF\u30F3\u3092\u62BC\u3057\u3066\u3082\u958B\u304B\u306A\u304B\u3063\u305F\u306E\u3092\u4FEE\u6B63", "Voom\u306E\u30B3\u30E1\u30F3\u30C8\u30DC\u30BF\u30F3\u304C\u898B\u306B\u304F\u304B\u3063\u305F\u306E\u3092\u76F4\u3057\u305F(\u7D75\u6587\u5B57\u30DC\u30BF\u30F3\uFF0B\u4EF6\u6570)", "\u3044\u3044\u306D\u30DC\u30BF\u30F3\u3068\u30B3\u30E1\u30F3\u30C8\u30DC\u30BF\u30F3\u304C\u62BC\u3057\u3066\u3082\u53CD\u5FDC\u3057\u306A\u304B\u3063\u305F\u306E\u3092\u4FEE\u6B63", "\u30DE\u30A4\u30DA\u30FC\u30B8\u306B\u300C\u304B\u3093\u308A\u3057\u3083\u30E1\u30CB\u30E5\u30FC\u300D\u30DC\u30BF\u30F3\u3092\u8FFD\u52A0(\u540D\u524D\u30BF\u30C3\u30D7\u3067\u3082\u958B\u304F)", "Voom\u306E\u6295\u7A3F\u306B\u6700\u59275\u500B\u307E\u3067\u30D5\u30A1\u30A4\u30EB\u3092\u4ED8\u3051\u3089\u308C\u308B(\u5F79\u5272: \u30B5\u30E0\u30CD\u30A4\u30EB/\u5185\u5BB9/\u914D\u5E03\u7269)", "\u6587\u5B57\u3060\u3051\u306E\u6295\u7A3F\u306F\u81EA\u52D5\u30671\u6587\u5B57\u305A\u3064\u66F8\u304B\u308C\u308B\u6F14\u51FA", "\u914D\u5E03\u7269\u306F\u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u30DC\u30BF\u30F3\u304B\u3089\u305D\u306E\u307E\u307E\u4FDD\u5B58\u3067\u304D\u308B", "\u30C1\u30E3\u30C3\u30C8\u306E\u30E1\u30C3\u30BB\u30FC\u30B8\u3092\u9577\u62BC\u3057\u3067\u9001\u4FE1\u53D6\u308A\u6D88\u3057(\u81EA\u5206\u306E\u306E\u307F)", "\u30C8\u30FC\u30AF\u524A\u9664\u30FB\u30B0\u30EB\u30FC\u30D7\u8131\u9000\u304C\u9577\u62BC\u3057\u30E1\u30CB\u30E5\u30FC\u304B\u3089\u767A\u52D5\u3059\u308B", "\u7BA1\u7406\u8005\u30E1\u30CB\u30E5\u30FC\u306B\u5F93\u6765\u306E\u7BA1\u7406\u8005\u30DA\u30FC\u30B8(Ban\u30FB\u30A2\u30AB\u30A6\u30F3\u30C8\u524A\u9664\u30FB\u79F0\u53F7)\u3092\u623B\u3057\u305F"], "current": ["v3.92.0: \u9001\u4FE1\u30A8\u30E9\u30FC\u6642\u306B\u672C\u5F53\u306E\u30A8\u30E9\u30FC\u5185\u5BB9\u3092\u8868\u793A+\u6B8B\u3063\u3066\u3044\u305F\u4E0A\u9650\u3082\u64A4\u53BB", "v3.91.1: \u77ED\u3044\u30E1\u30C3\u30BB\u30FC\u30B8\u3067\u6587\u5B57\u6570\u5236\u9650\u304C\u51FA\u308B\u554F\u984C\u306E\u4FEE\u6B63(\u5165\u529B\u30C1\u30A7\u30C3\u30AF\u306E\u4E0A\u9650\u3092\u64A4\u53BB)", "v3.91.0: \u77ED\u3044\u30E1\u30C3\u30BB\u30FC\u30B8\u3067\u3082\u6587\u5B57\u6570\u5236\u9650\u30A8\u30E9\u30FC\u304C\u51FA\u308B\u554F\u984C\u3092\u4FEE\u6B63(\u9001\u4FE1\u4E0A\u9650\u3092\u5927\u5E45\u7DE9\u548C)", "v3.90.0: \u7BA1\u7406\u8005\u30E1\u30CB\u30E5\u30FC\u304C\u958B\u304B\u306A\u3044\u554F\u984C\u3092\u4FEE\u6B63(\u6700\u4E0A\u4F4D\u8868\u793A+\u30C9\u30C3\u30AF\u304B\u3089\u76F4\u63A5\u547C\u3073\u51FA\u3057)", "v3.89.3: \u30C8\u30FC\u30AF\u4EE5\u5916\u306E\u30BF\u30D6\u3067\u306F\u5DE6\u306E\u30C8\u30FC\u30AF\u4E00\u89A7\u3092\u96A0\u3059", "v3.89.2: Keep\u30E1\u30E2\u306A\u3069\u5225\u30E1\u30CB\u30E5\u30FC\u3067\u306F1\u30BF\u30C3\u30D7\u30E1\u30CB\u30E5\u30FC\u3092\u51FA\u3055\u306A\u3044\u3088\u3046\u306B\u3057\u305F", "v3.89.1: \u62EC\u5F27\u629C\u3051\u3092\u4FEE\u6B63(\u30C8\u30FC\u30AF\u30E1\u30CB\u30E5\u30FC\u958B\u9589\u30C8\u30B0\u30EB\u5B8C\u5168\u7248)", "v3.89.0: \u30C8\u30FC\u30AF\u30E1\u30CB\u30E5\u30FC\u304C\u9589\u3058\u306A\u3044\u554F\u984C\u3092\u4FEE\u6B63(\u30C8\u30B0\u30EB\u5316+\u80CC\u666F\u30BF\u30C3\u30D7\u3067\u9589\u3058\u308B)", "v3.88.5: \u623B\u308B\u30DC\u30BF\u30F3\u306E\u30BB\u30EC\u30AF\u30BF\u5F15\u7528\u7B26\u3092\u4FEE\u6B63(\u69CB\u6587\u30A8\u30E9\u30FC\u89E3\u6D88)", "v3.88.4: \u5168\u753B\u9762\u753B\u9762\u7528\u306E\u623B\u308B\u30DC\u30BF\u30F3\u3092\u5E38\u8A2D+\u30C9\u30C3\u30AFCSS\u7834\u7247\u3092\u6383\u9664", "v3.88.3: \u30C9\u30C3\u30AF\u306E\u30A2\u30A4\u30B3\u30F3\u30DC\u30BF\u30F3\u3092\u7D71\u4E00\u30B5\u30A4\u30BA\u306B\u3057\u3066\u4F59\u767D\u3092\u5747\u7B49\u5316", "v3.88.2: \u30DE\u30A4\u30DA\u30FC\u30B8(\u30D7\u30ED\u30D5\u30A3\u30FC\u30EB)\u3092\u5168\u753B\u9762\u8868\u793A\u306B\u3057\u305F", "v3.88.1: \u30D7\u30ED\u30D5\u30DC\u30BF\u30F3\u3092\u8A2D\u5B9A\u3067\u306F\u306A\u304F\u30D7\u30ED\u30D5\u30A3\u30FC\u30EB\u753B\u9762\u3092\u76F4\u63A5\u958B\u304F\u3088\u3046\u306B\u4FEE\u6B63", "v3.88.0: \u30C8\u30FC\u30AF\u4E00\u89A7\u30D8\u30C3\u30C0\u30FC\u306B\u30D7\u30ED\u30D5\u30A3\u30FC\u30EB\u30DC\u30BF\u30F3(\u81EA\u5206\u306E\u30A2\u30A4\u30B3\u30F3\u8868\u793A\u30FB1\u30BF\u30C3\u30D7\u3067\u958B\u304F)", "v3.87.0: Voom\u3092\u9589\u3058\u305F\u5F8C\u306B\u5DE6\u306E\u30C8\u30FC\u30AF\u4E00\u89A7\u304C\u6D88\u3048\u308B\u554F\u984C\u3092\u81EA\u52D5\u4FEE\u5FA9", "v3.86.2: \u62DB\u5019\u30D4\u30C3\u30AB\u30FC\u306E\u6539\u884C\u30B3\u30FC\u30C9\u51E6\u7406\u3092\u4FEE\u6B63", "v3.86.1: 1\u30BF\u30C3\u30D7\u30E1\u30CB\u30E5\u30FC+\u30B0\u30EB\u30FC\u30D7\u5F8C\u304B\u3089\u62DB\u5F85(\u30EF\u30A4\u30E4JS\u5B8C\u5168\u4FEE\u5FA9)", "v3.86.0: \u30C1\u30E3\u30C3\u30C8\u540D\u30921\u30BF\u30C3\u30D7\u3067\u30E1\u30CB\u30E5\u30FC\u8868\u793A+\u30B0\u30EB\u30FC\u30D7\u306B\u5F8C\u304B\u3089\u30E1\u30F3\u30D0\u30FC\u62DB\u5F85", "v3.85.5: \u30BB\u30EC\u30AF\u30BF\u306E\u30AF\u30A9\u30FC\u30C8\u5D29\u308C\u3092\u89E3\u6D88(\u69CB\u6587\u30A8\u30E9\u30FC\u5B8C\u5168\u4FEE\u6B63)", "v3.85.4: Voom\u91CD\u8907\u89E3\u6D88+\u30C9\u30C3\u30AF\u4E26\u3073\u9806\u3092\u30C8\u30FC\u30AF/\u53CB\u3060\u3061/Voom/\u30B9\u30BF\u30F3\u30D7/\u8A2D\u5B9A\u306B\u56FA\u5B9A", "v3.85.3: \u30C9\u30C3\u30AF\u3092\u30A2\u30A4\u30B3\u30F3\u306E\u307F\u306B\u3057\u305F(\u7D14\u6B63\u30DC\u30BF\u30F3\u306E\u6587\u5B57\u3092\u975E\u8868\u793A)", "v3.85.2: \u30EF\u30A4\u30E4JS\u306E\u9589\u3058\u30D6\u30E9\u30B1\u30C3\u30C8\u4FEE\u6B63(\u69CB\u6587\u30A8\u30E9\u30FC\u5B8C\u5168\u89E3\u6D88)", "v3.85.1: \u30EF\u30A4\u30E4JS\u9589\u3058\u30BF\u30B0\u4FEE\u5FA9(\u6839\u672C\u539F\u56E0)+\u7D14\u6B63\u30DC\u30BF\u30F3\u3092\u30C9\u30C3\u30AF\u3078\u79FB\u52D5\u3059\u308B\u65B9\u5F0F", "v3.85.0: \u524D\u306E\u4E0B\u30C9\u30C3\u30AF\u306B\u623B\u3057\u305F+\u62BC\u305B\u306A\u3044\u30D0\u30B0\u3092\u30A8\u30F3\u30B8\u30F3\u3067\u4FEE\u5FA9+\u4E0B\u90E8\u306E\u30B3\u30FC\u30C9\u8868\u793A\u3092\u5EC3\u6B62", "v3.84.2: \u62BC\u305B\u306A\u3044\u30D0\u30B0\u3092JS\u30A8\u30F3\u30B8\u30F3\u3067\u6839\u672C\u4FEE\u5FA9(\u8986\u3044\u304B\u3076\u3055\u308A\u89E3\u9664+\u53CD\u5FDC\u78BA\u8A8D+\u81EA\u52D5\u518D\u9001)", "v3.84.1: \u30C9\u30C3\u30AFCSS\u3092\u30DA\u30FC\u30B8\u6700\u5F8C\u5C3E\u306B\u5DEE\u3057\u66FF\u3048(\u7E26\u4E26\u3073\u5D29\u308C\u3092\u4FEE\u6B63\u30FB\u6A2A\u4E26\u3073\u78BA\u5B9A)", "v3.84.0: \u30A2\u30D7\u30EA\u672C\u4F53\u306E\u30CA\u30D3\u3092\u305D\u306E\u307E\u307E\u4E0B\u30C9\u30C3\u30AF\u306B\u5909\u5F62(\u62BC\u305B\u306A\u3044\u554F\u984C\u306E\u6839\u672C\u89E3\u6C7A)", "v3.83.4: \u30A2\u30A4\u30B3\u30F3\u304C\u62BC\u305B\u306A\u3044\u554F\u984C\u3092\u4FEE\u6B63(\u30AF\u30EA\u30C3\u30AF\u59D4\u8B72+\u6700\u4E0A\u4F4D\u8868\u793A)", "v3.83.3: \u30C9\u30C3\u30AF\u306E\u6587\u5B57\u3092\u6D88\u3057\u3066\u30A2\u30A4\u30B3\u30F3\u306E\u307F\u306B\u3057\u305F", "v3.83.2: \u62BC\u305B\u306A\u3044\u554F\u984C\u4FEE\u6B63(sync\u6C38\u4E45\u5316)+iPad\u306F\u30C9\u30C3\u30AF\u3092\u5DE6\u30DA\u30A4\u30F3\u5185\u3078", "v3.83.1: UI\u306ECSS\u3068\u30C9\u30C3\u30AF\u3092\u30DA\u30FC\u30B8\u306EHTML\u306B\u76F4\u63A5\u66F8\u304D\u8FBC\u3093\u3060\u3002JS\u304C\u8AAD\u3081\u306A\u304F\u3066\u3082\u898B\u305F\u76EE\u304C\u5B8C\u6210\u3059\u308B", "v3.82.0: UI(\u30C9\u30C3\u30AF\u30FB\u8272\u30FB\u30B9\u30E9\u30A4\u30C9)\u3092\u30DA\u30FC\u30B8\u306B\u76F4\u63A5\u57CB\u3081\u8FBC\u3093\u3060\u3002\u5916\u90E8JS\u306F\u6A5F\u80FD\u3060\u3051\u306B\u30B9\u30EA\u30E0\u5316", "v3.81.1: \u4E0B\u304B\u3089\u51FA\u308B\u30E1\u30CB\u30E5\u30FC(\u30E1\u30F3\u30D0\u30FC\u3092\u898B\u308B\u306A\u3069)\u3092\u958B\u3044\u3066\u308B\u9593\u306F\u4E0B\u306E\u30C9\u30C3\u30AF\u3092\u96A0\u3057\u3066\u3001\u30DC\u30BF\u30F3\u304C\u62BC\u305B\u308B\u3088\u3046\u306B\u3057\u305F", "v3.81.0: \u307E\u3060\u898B\u306B\u304F\u304B\u3063\u305F\u6587\u5B57(\u6642\u523B\u30FB\u30C8\u30FC\u30AF\u4E00\u89A7\u30FB\u5165\u529B\u6B04\u30FB\u30E1\u30CB\u30E5\u30FC)\u3092\u3055\u3089\u306B\u660E\u308B\u304F\u3057\u305F\u3002\u8272\u306E\u5143(\u5909\u6570)\u304B\u3089\u76F4\u3057\u305F\u306E\u3067\u5168\u4F53\u304C\u8AAD\u3081\u308B", "v3.80.0: \u8A2D\u5B9A\u306E\u4E2D\u306E\u6587\u5B57\u304C\u8AAD\u3081\u308B\u3088\u3046\u306B\u306A\u3063\u305F(\u767D\u3044\u753B\u9762\u306B\u306F\u6FC3\u3044\u6587\u5B57)\u30FB\u30C1\u30E3\u30C3\u30C8\u306E\u6642\u9593\u3084\u5165\u529B\u6B04\u306E\u8584\u3044\u6587\u5B57\u3092\u660E\u308B\u304F\u3057\u305F", "v3.79.0: \u5165\u529B\u6B04\u304C\u4E0B\u306E\u30E1\u30CB\u30E5\u30FC\u306B\u96A0\u308C\u306A\u3044\u3088\u3046\u306B\u306A\u3063\u305F\u30FB\u9577\u3044\u540D\u524D\u306E\u8868\u793A\u5D29\u308C\u3092\u76F4\u3057\u305F\u30FB\u30E1\u30C3\u30BB\u30FC\u30B8\u5185\u30EA\u30F3\u30AF\u3092\u898B\u3084\u3059\u304F", "v3.78.0: \u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u306F\u300C\u3064\u3044\u304B\u65B9\u5F0F\u300D\u306B\u306A\u3063\u305F\u3002\u65B0\u3057\u3044\u52D5\u753B\u3060\u3051\u81EA\u52D5\u3067\u843D\u3068\u3059\u30FB\u6301\u3063\u3066\u308B\u52D5\u753B\u306F\u518D\u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u3057\u306A\u3044", "v3.77.0: \u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u3057\u305F\u52D5\u753B\u304C\u518D\u8D77\u52D5\u3067\u6D88\u3048\u308B\u539F\u56E0(Voom\u30AD\u30E3\u30C3\u30B7\u30E5\u306E\u5168\u524A\u9664)\u3092\u4FEE\u7406\u30FB\u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u306F\u78BA\u5B9F\u306B\u4FDD\u5B58\u30FB\u518D\u751F\u306E\u4E71\u308C\u3092\u4FEE\u6B63", "v3.76.2: \u300C\u5168\u90E8\u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u300D\u3092\u62BC\u3057\u305F\u3089\u3059\u3050\u59CB\u307E\u308B\u3088\u3046\u306B\u306A\u3063\u305F\u30FB\u9032\u307E\u306A\u3044\u539F\u56E0\u3092\u4FEE\u6B63\u30FB\u6D88\u3048\u305F\u53E4\u3044\u5199\u771F3\u4EF6\u306E\u30A8\u30E9\u30FC\u53C2\u7167\u3092\u9664\u53BB", "v3.76.1: \u8A2D\u5B9A\u753B\u9762\u304C\u4E0B\u306E\u30E1\u30CB\u30E5\u30FC\u3068\u91CD\u306A\u3089\u306A\u304F\u306A\u3063\u305F\u30FB\u6587\u5B57\u3092\u6FC3\u304F\u3057\u3066\u898B\u3084\u3059\u304F\u30FB\u9078\u629E\u4E2D\u306E\u30BF\u30D6\u306F1\u3064\u3060\u3051\u5149\u308B", "v3.76.0: Voom\u4E2D\u306F\u30E1\u30CB\u30E5\u30FC\u975E\u8868\u793A\u30FB\u30D7\u30ED\u30D5\u3092\u8A2D\u5B9A\u306B\u7D71\u5408\u3057\u3066\u30E1\u30CB\u30E5\u30FC\u306F5\u30BF\u30D6\u306B", "v3.75.0: UI\u5B8C\u5168\u30EA\u30CB\u30E5\u30FC\u30A2\u30EB\u3002\u5DE6\u30E1\u30CB\u30E5\u30FC\u3092\u5EC3\u6B62\u3057\u3066\u4E0B\u306E\u30C9\u30C3\u30AF\u306B\u3002\u30D7\u30ED\u30D5\u306F\u5199\u771F\u304C\u51FA\u308B", "v3.74.0: Voom\u304C\u6A2A\u306B\u30B9\u30E9\u30A4\u30C9\u3067\u304D\u308B\u3088\u3046\u306B\u306A\u3063\u305F\u30FB\u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u306E\u9032\u6357\u304C\u30D0\u30FC\u3067\u898B\u3048\u308B\u30FBPC\u306E\u7121\u99C4\u306A\u7A7A\u304D\u3084\u7DDA\u3092\u524A\u9664", "v3.73.1: \u30C9\u30C3\u30AF\u306E\u6587\u5B57\u3068\u30A2\u30A4\u30B3\u30F3\u3092\u5927\u304D\u304F\u3057\u3066\u898B\u3084\u3059\u304F\u3057\u305F", "v3.73.0: \u30C9\u30C3\u30AF\u30926\u30BF\u30D6\u306B\u518D\u69CB\u6210\u3002\u8A2D\u5B9A\u30BF\u30D6\u65B0\u8A2D\u30FB\u30D7\u30ED\u30D5\u306F\u5199\u771F\u30FB\u5E83\u544A\u7CFB\u306F\u30C9\u30C3\u30AF\u306B\u51FA\u306A\u3044", "v3.73.0: \u30C9\u30C3\u30AF\u30926\u30BF\u30D6\u306B\u518D\u69CB\u6210\u3002\u8A2D\u5B9A\u30BF\u30D6\u65B0\u8A2D\u30FB\u30D7\u30ED\u30D5\u306F\u5199\u771F\u30FB\u5E83\u544A\u7CFB\u306F\u30C9\u30C3\u30AF\u306B\u51FA\u306A\u3044", "v3.72.0: UI\u3092Liquid Glass\u98A8\u306B\u5237\u65B0\u3002\u30E1\u30CB\u30E5\u30FC\u304C\u753B\u9762\u4E0B\u306E\u6D6E\u3044\u305F\u30AC\u30E9\u30B9\u30C9\u30C3\u30AF\u306B\u306A\u3063\u305F(Voom\u4E2D\u306F\u96A0\u308C\u308B)", "v3.63.0: Voom\u306E\u52D5\u753B\u3092\u3059\u3050\u8AAD\u307F\u59CB\u3081\u308B\u3002\u8A2D\u5B9A\u306E\u300C\u5148\u8AAD\u307F\u300D\u30AA\u30F3\u3067\u518D\u751F\u4E2D\u306B\u6B62\u307E\u308A\u306B\u304F\u304F\u306A\u308B(\u901A\u4FE1\u91CF\u306F\u5897\u3048\u308B)", "v3.62.1: \u7BA1\u7406\u8005\u30E1\u30CB\u30E5\u30FC\u306B\u300C\u524A\u9664\u6E08\u307F\u30A2\u30AB\u30A6\u30F3\u30C8\u306E\u5FA9\u65E7\u300D\u3092\u8FFD\u52A0\u3057\u305F(\u4E00\u89A7\u30FB\u540D\u524D/ID\u5FA9\u65E7\u30FB\u5FA9\u65E7\u5F8C\u306E\u30D1\u30B9\u30EF\u30FC\u30C9\u8868\u793A)", "v3.62.0: \u30A2\u30AB\u30A6\u30F3\u30C8\u3092\u524A\u9664\u3057\u3066\u308230\u65E5\u4EE5\u5185\u306A\u3089\u7BA1\u7406\u8005\u304C\u5FA9\u65E7\u3067\u304D\u308B\u3088\u3046\u306B\u3057\u305F\u3002\u524A\u9664\u3055\u308C\u3066\u3044\u306A\u3044\u306E\u306B\u300C\u524A\u9664\u3055\u308C\u307E\u3057\u305F\u300D\u8868\u793A\u304C\u51FA\u308B\u554F\u984C\u3092\u4FEE\u6B63", "v3.52.9: \u4FDD\u5B58\u304C\u59CB\u307E\u3089\u306A\u3044\u554F\u984C\u3092\u76F4\u3057\u305F\u3002\u5909\u63DB\u304C\u7D42\u308F\u3063\u305F\u3089\u300C\u4FDD\u5B58\u3059\u308B\u300D\u3092\u62BC\u3059\u65B9\u5F0F\u306B\u5909\u66F4(iPhone\u5BFE\u5FDC)", "v3.61.0: \u30B9\u30BF\u30F3\u30D7\u4FDD\u5B58\u3092bluechatx\u6642\u4EE3\u306E\u4ED5\u7D44\u307F\u306B\u623B\u3057\u305F(\u5909\u63DB\u306A\u3057\u30FB\u5143\u306E\u307E\u307E\u7AEF\u672B\u3078\u4FDD\u5B58\u30FB\u52D5\u304F\u30B9\u30BF\u30F3\u30D7\u3082\u52D5\u304F)", "v3.52.8: \u52D5\u304F\u30B9\u30BF\u30F3\u30D7\u3092\u9577\u62BC\u3057\u3067GIF\u4FDD\u5B58\u3067\u304D\u308B\u3088\u3046\u306B\u3057\u305F", "v3.52.5: \u30C1\u30E3\u30C3\u30C8\u306E\u672C\u6587\u30927\u884C\u307E\u3067\u306B\u5236\u9650\uFF08\u524D\u306E\u9577\u3044\u30E1\u30C3\u30BB\u30FC\u30B8\u30827\u884C\u76EE\u307E\u3067\u8868\u793A\uFF09", "iPad\u306E2\u30DA\u30A4\u30F3\u3092\u53D6\u308A\u6D88\u3057\u3066\u524D\u306EUI\u306B\u623B\u3057\u305F(\u30DE\u30A4\u30DA\u30FC\u30B8\u304C\u5D29\u308C\u308B\u305F\u3081)", "\u56DE\u7DDA(IP)\u30D6\u30ED\u30C3\u30AF\u3092\u8FFD\u52A0\u3002\u5C0F\u3055\u3044\u300C\u81EA\u5DF1\u8CAC\u4EFB\u3067\u5229\u7528\u3059\u308B\u300D\u3067\u7D9A\u3051\u3089\u308C\u308B\u3002\u7406\u7531\u306F /block \u306B\u8AAC\u660E", "iPad\u306E2\u30DA\u30A4\u30F3\u3067\u30DE\u30A4\u30DA\u30FC\u30B8\u304C\u6E83\u308C\u308B\u554F\u984C\u3092\u76F4\u3057\u307E\u3057\u305F(\u5217\u3092\u5E83\u3052\u3066\u6587\u5B57\u306E\u305F\u305F\u307F\u8FBC\u307F\u3092\u9632\u3050)", "Keep\u30DC\u30BF\u30F3\u304C\u4E00\u89A7\u306E\u6700\u5F8C\u306E\u884C\u306B\u91CD\u306A\u308B\u554F\u984C\u3092\u76F4\u3057\u307E\u3057\u305F(\u5148\u982D\u306B\u79FB\u52D5)", "\u30C8\u30FC\u30AF\u3092\u9078\u3093\u3067\u3044\u306A\u3044\u3068\u304D\u306F\u5165\u529B\u6B04\u3092\u96A0\u3059\u3088\u3046\u306B\u3057\u307E\u3057\u305F", "Voom\u306E\u52D5\u753B\u306E\u7F6E\u304D\u5834\u3092KV(1GB)\u304B\u3089D1(5GB)\u3078\u5F15\u3063\u8D8A\u3057\u3002\u53E4\u3044\u52D5\u753B\u306FKV\u304B\u3089\u8AAD\u3080\u306E\u3067\u305D\u306E\u307E\u307E\u898B\u3089\u308C\u308B", "\u30B3\u30E1\u30F3\u30C8\u9001\u4FE1\u304C\u5225\u306E\u5834\u6240\u304B\u3089\u547C\u3093\u3067\u3044\u3066\u540D\u524D\u304C\u7A7A\u306B\u306A\u3063\u3066\u3044\u305F\u306E\u3092\u76F4\u3057\u305F\u3002\u540D\u524D\u304C\u7121\u3044\u3068\u304D\u306F\u9001\u3089\u305A\u306B\u9078\u3093\u3067\u3082\u3089\u3046", "\u6614\u306E\u30B3\u30E1\u30F3\u30C8\u3092\u300C\u540D\u7121\u3057\uFF08\u6614\u306E\u6295\u7A3F\uFF09\u300D\u3068\u8868\u793A\u3057\u3066\u3001\u76F4\u305B\u306A\u3044\u3082\u306E\u3060\u3068\u308F\u304B\u308B\u3088\u3046\u306B\u3057\u305F", "\u30B3\u30E1\u30F3\u30C8\u306E\u540D\u524D\u3067\u4ED6\u306E\u4EBA\u3092\u62FE\u308F\u306A\u3044\u3088\u3046\u306B\u3057\u305F(\u30A2\u30D7\u30EA\u672C\u4F53\u306E\u5024\u3092\u6700\u512A\u5148\u30FB\u5B9F\u5728\u3059\u308BID\u3060\u3051\u3092\u4FDD\u5B58)", "\u30B3\u30E1\u30F3\u30C8\u306E\u540D\u524D\u304C\u300C\u540D\u7121\u3057\u300D\u306B\u306A\u308B\u554F\u984C\u3092\u6839\u6CBB\u3002\u521D\u3081\u3066\u306E1\u56DE\u3060\u3051\u300C\u3060\u308C\u3068\u3057\u3066\u9001\u308B\u304B\u300D\u3092\u9078\u3076\u3068\u3001\u4EE5\u5F8C\u306F\u81EA\u52D5\u3067\u540D\u524D\u304C\u5165\u308B", "\u60C5\u5831\u30BF\u30D6\u3092\u8FFD\u52A0(\u66F4\u65B0\u5C65\u6B74\u3068\u3067\u304D\u308B\u3053\u3068)\u3002\u3044\u307E\u516C\u958B\u4E2D\u306E\u30D0\u30FC\u30B8\u30E7\u30F3\u306F\u81EA\u52D5\u3067\u8AAD\u307F\u8FBC\u307F\u3001\u305D\u308C\u3088\u308A\u524D\u306F\u62BC\u3057\u305F\u3068\u304D\u3060\u3051\u958B\u304F", "\u52D5\u753B\u306E\u914D\u4FE1\u3092\u7AEF(\u30A8\u30C3\u30B8)\u3067\u30AD\u30E3\u30C3\u30B7\u30E5\u3057\u3001\u6295\u7A3F\u4E00\u89A7\u30823\u79D2\u9593\u899A\u3048\u308B\u3088\u3046\u306B\u3057\u305F", "\u30B3\u30E1\u30F3\u30C8\u306E\u540D\u524D\u304C\u30A2\u30AB\u30A6\u30F3\u30C8\u540D\u306B\u306A\u308B\u3088\u3046\u306B\u3057\u305F"] };
 var DEFAULT_ADS = [
   { id: "ad-scratch", banner: "/btx/banner/ad-scratch.svg", icon: "\u{1F431}", color1: "#ff8a00", color2: "#4d79ff", title: "Scratch", text: "\u30B2\u30FC\u30E0\u3084\u30A2\u30CB\u30E1\u304C\u4F5C\u308C\u308B!\u4E16\u754C\u3067\u4E00\u756A\u4F7F\u308F\u308C\u3066\u308B\u3001\u5B50\u4F9B\u5411\u3051\u30D7\u30ED\u30B0\u30E9\u30DF\u30F3\u30B0\u3002\u7121\u6599\u3002", url: "https://scratch.mit.edu" },
   { id: "ad-linestore", banner: "/btx/banner/ad-linestore.svg", icon: "\u{1F381}", color1: "#06c755", color2: "#17b341", title: "LINE\u30B9\u30BF\u30F3\u30D7\u30B9\u30C8\u30A2", text: "Voom \u306B\u53D6\u308A\u8FBC\u3081\u308B\u30B9\u30BF\u30F3\u30D7\u3092\u63A2\u3059\u306A\u3089\u3053\u3053\u3002", url: "https://store.line.me" },
@@ -7500,7 +7521,7 @@ async function putPosts(env, posts) {
 __name(putPosts, "putPosts");
 __name2(putPosts, "putPosts");
 async function isAdmin2(env, token) {
-  return token ? await env.BLUETALK_KV.get("btx_admin_" + token) === "1" : false;
+  return token ? await btKvGet2(env, "btx_admin_" + token) === "1" : false;
 }
 // ---- Backblaze B2 media storage (v3.99.30) ----
 // Config (keyId/appKey/bucket) is stored server-side in KV btx_b2_config,
@@ -7511,7 +7532,7 @@ var BT_B2_CACHE = { at: 0, cfg: null, auth: null, authAt: 0, authKey: "" };
 async function btB2Cfg(env, force) {
   if (!force && Date.now() - BT_B2_CACHE.at < 300000) return BT_B2_CACHE.cfg;
   let cfg = null;
-  try { const raw = await env.BLUETALK_KV.get("btx_b2_config"); if (raw) cfg = JSON.parse(raw); } catch (e) {}
+  try { const raw = await btKvGet2(env, "btx_b2_config"); if (raw) cfg = JSON.parse(raw); } catch (e) {}
   if (cfg && !(cfg.keyId && cfg.appKey && cfg.bucketName)) cfg = null;
   BT_B2_CACHE.at = Date.now(); BT_B2_CACHE.cfg = cfg;
   return cfg;
@@ -7719,13 +7740,13 @@ __name2(pinHash, "pinHash");
 async function btxHandle(request, env, url) {
   const path = url.pathname;
   if (path === "/btx/version") {
-    let v = await env.BLUETALK_KV.get("btx_version");
+    let v = await btKvGet2(env, "btx_version");
     if (!v) {
       v = JSON.stringify(DEFAULT_VERSION);
-      await env.BLUETALK_KV.put("btx_version", v);
+      await btKvPut2(env, "btx_version", v);
     }
     const obj = JSON.parse(v);
-    const upd = await env.BLUETALK_KV.get("btx_updating");
+    const upd = await btKvGet2(env, "btx_updating");
     if (upd) {
       try {
         obj.updating = JSON.parse(upd);
@@ -7741,7 +7762,7 @@ async function btxHandle(request, env, url) {
     const okAdmin = await btAdminPinOk(env, String(body.password || ""));
     if (!okAdmin) { await btRateHit(env, request, "admin"); return jsonRes({ ok: false }, 401); }
     const token = "a" + crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
-    await env.BLUETALK_KV.put("btx_admin_" + token, "1", { expirationTtl: 28800 });
+    await btKvPut2(env, "btx_admin_" + token, "1", 28800);
     return jsonRes({ ok: true, token });
   }
   if (path === "/btx/admin/restore" && request.method === "POST") {
@@ -7754,7 +7775,7 @@ async function btxHandle(request, env, url) {
       return jsonRes({ error: "\u7BA1\u7406\u8005\u30ED\u30B0\u30A4\u30F3\u304C\u5FC5\u8981\u3067\u3059" }, 403);
     const uid = String(b.id || "").trim();
     const uname = String(b.username || "").trim().toLowerCase();
-    const raw = await env.BLUETALK_KV.get("bluetalk:table:users");
+    const raw = await btKvGet2(env, "bluetalk:table:users");
     const users = raw ? JSON.parse(raw) : [];
     let ix = -1;
     if (uid)
@@ -7776,7 +7797,7 @@ async function btxHandle(request, env, url) {
       }
       for (const _tk of _tKeys) {
         try {
-          const _tr = await env.BLUETALK_KV.get(_tk);
+          const _tr = await btKvGet2(env, _tk);
           if (!_tr)
             continue;
           const _td = JSON.parse(_tr);
@@ -7819,7 +7840,7 @@ async function btxHandle(request, env, url) {
     await kvRetry(() => btKvPut2(env, "bluetalk:table:users", JSON.stringify(users)));
     BT_USERS_CACHE = { at: Date.now(), value: users };
     try {
-      await env.BLUETALK_KV.delete("btx_tomb_" + String(u.id));
+      await btKvDel2(env, "btx_tomb_" + String(u.id));
     } catch (eT4) {
     }
     return jsonRes({ ok: true, user: { id: u.id, username: u.username || "", display_name: u.display_name || "", password: "" } });
@@ -7836,13 +7857,13 @@ async function btxHandle(request, env, url) {
     const _tSess = await btSessUid(request, env);
     if (_tSess !== tUid && !(tb.admin_token && await isAdmin2(env, String(tb.admin_token))))
       return jsonRes({ ok: false, error: "forbidden" }, 403);
-    const tRaw = await env.BLUETALK_KV.get("bluetalk:table:users");
+    const tRaw = await btKvGet2(env, "bluetalk:table:users");
     const tUsers = tRaw ? JSON.parse(tRaw) : [];
     const tU = tUsers.filter((x) => String(x.id) === tUid)[0];
     if (!tU)
       return jsonRes({ ok: false, error: "\u30E6\u30FC\u30B6\u30FC\u304C\u898B\u3064\u304B\u3089\u306A\u3044" }, 404);
     try {
-      await kvRetry(() => env.BLUETALK_KV.put("btx_tomb_" + tUid, JSON.stringify({ user: { ...tU, password: "" }, deleted_at: Date.now(), via: "self" }), { expirationTtl: 2592e3 }));
+      await kvRetry(() => btKvPut2(env, "btx_tomb_" + tUid, JSON.stringify({ user: { ...tU, password: "" }, deleted_at: Date.now(), via: "self" }), 2592e3));
     } catch (eT6) {
     }
     return jsonRes({ ok: true });
@@ -7856,7 +7877,7 @@ async function btxHandle(request, env, url) {
       const tl2 = await env.BLUETALK_KV.list({ prefix: "btx_tomb_" });
       for (const tk2 of tl2 && tl2.keys || []) {
         try {
-          const td2 = JSON.parse(await env.BLUETALK_KV.get(tk2.name) || "null");
+          const td2 = JSON.parse(await btKvGet2(env, tk2.name) || "null");
           if (td2 && td2.user)
             outT.push({ id: td2.user.id, username: td2.user.username || "", display_name: td2.user.display_name || "", deleted_at: td2.deleted_at, via: td2.via, days_left: Math.max(0, Math.round(30 - (Date.now() - Number(td2.deleted_at || 0)) / 864e5)) });
         } catch (eT7) {
@@ -7873,7 +7894,7 @@ async function btxHandle(request, env, url) {
     const _suid3 = await btSessUid(request, env);
     if (!_suid3 || _suid3 !== sUid)
       return jsonRes({ ok: false }, 401);
-    const sRaw = await env.BLUETALK_KV.get("btx_pin_" + sUid);
+    const sRaw = await btKvGet2(env, "btx_pin_" + sUid);
     return jsonRes({ ok: true, set: !!sRaw });
   }
   if (path === "/btx/pin/set" && request.method === "POST") {
@@ -7889,7 +7910,7 @@ async function btxHandle(request, env, url) {
       return jsonRes({ ok: false, error: "\u30ED\u30B0\u30A4\u30F3\u304C\u5FC5\u8981\u3067\u3059" }, 400);
     if (!/^[0-9A-Za-z]{4,8}$/.test(pin))
       return jsonRes({ ok: false, error: "PIN\u306F\u534A\u89D2\u82F1\u6570\u5B574\u301C8\u6587\u5B57\u306B\u3057\u3066\u306D" }, 400);
-    const raw = await env.BLUETALK_KV.get("bluetalk:table:users");
+    const raw = await btKvGet2(env, "bluetalk:table:users");
     const users = raw ? JSON.parse(raw) : [];
     let u = users.filter((x) => String(x.id) === uid)[0];
     if (!u) {
@@ -7901,7 +7922,7 @@ async function btxHandle(request, env, url) {
     if (!(await btPwVerify(u.password, pw)))
       return jsonRes({ ok: false, error: "\u30D1\u30B9\u30EF\u30FC\u30C9\u304C\u9055\u3044\u307E\u3059" }, 401);
     const ph = await pinHash(u.id, pin);
-    await kvRetry(() => env.BLUETALK_KV.put("btx_pin_" + u.id, JSON.stringify({ h: ph, set: Date.now() })));
+    await kvRetry(() => btKvPut2(env, "btx_pin_" + u.id, JSON.stringify({ h: ph, set: Date.now() })));
     return jsonRes({ ok: true });
   }
   /* ===== WebAuthn / OSパスキー (Face ID・Touch ID・Windows Hello) ===== */
@@ -7958,12 +7979,12 @@ async function btxHandle(request, env, url) {
   if (path === "/btx/webauthn/register/options" && request.method === "POST") {
     const uid = await btSessUid(request, env);
     if (!uid) return jsonRes({ ok: false, error: "ログインしてから登録してね" }, 401);
-    const users = JSON.parse(await env.BLUETALK_KV.get("bluetalk:table:users") || "[]");
+    const users = JSON.parse(await btKvGet2(env, "bluetalk:table:users") || "[]");
     const me = users.filter((x) => String(x.id) === uid)[0];
     if (!me) return jsonRes({ ok: false, error: "ユーザーが見つかりません" }, 404);
     const challenge = _waB64u(crypto.getRandomValues(new Uint8Array(32)));
-    await env.BLUETALK_KV.put("btx_wa_chal_reg_" + uid, challenge, { expirationTtl: 300 });
-    const existing = JSON.parse(await env.BLUETALK_KV.get("btx_webauthn_" + uid) || "[]");
+    await btKvPut2(env, "btx_wa_chal_reg_" + uid, challenge, 300);
+    const existing = JSON.parse(await btKvGet2(env, "btx_webauthn_" + uid) || "[]");
     return jsonRes({ ok: true, publicKey: {
       challenge, rp: { id: "bluetalk.by-youhei.workers.dev", name: "BlueTalk" },
       user: { id: _waB64u(new TextEncoder().encode(uid)), name: me.username || uid, displayName: me.display_name || me.username || uid },
@@ -7977,7 +7998,7 @@ async function btxHandle(request, env, url) {
     const uid = await btSessUid(request, env);
     if (!uid) return jsonRes({ ok: false, error: "ログインしてから登録してね" }, 401);
     let b = {}; try { b = await request.json(); } catch (e) {}
-    const challenge = await env.BLUETALK_KV.get("btx_wa_chal_reg_" + uid);
+    const challenge = await btKvGet2(env, "btx_wa_chal_reg_" + uid);
     if (!challenge) return jsonRes({ ok: false, error: "時間切れ。もう一度やってね" }, 400);
     try {
       const cdj = _waUnB64u(b.response.clientDataJSON);
@@ -7993,11 +8014,11 @@ async function btxHandle(request, env, url) {
       if (cose[1] === 2) pub = { kty: "EC", crv: "P-256", x: _waB64u(cose[-2]), y: _waB64u(cose[-3]) };
       else if (cose[1] === 3) pub = { kty: "RSA", n: _waB64u(cose[-1]), e: _waB64u(cose[-2]) };
       else return jsonRes({ ok: false, error: "この端末の方式には未対応です" }, 400);
-      const existing = JSON.parse(await env.BLUETALK_KV.get("btx_webauthn_" + uid) || "[]");
+      const existing = JSON.parse(await btKvGet2(env, "btx_webauthn_" + uid) || "[]");
       const next = existing.filter((c) => c.id !== credId);
       next.push({ id: credId, pub, signCount: parsed.signCount, created: Date.now() });
-      await env.BLUETALK_KV.put("btx_webauthn_" + uid, JSON.stringify(next));
-      await env.BLUETALK_KV.delete("btx_wa_chal_reg_" + uid);
+      await btKvPut2(env, "btx_webauthn_" + uid, JSON.stringify(next));
+      await btKvDel2(env, "btx_wa_chal_reg_" + uid);
       return jsonRes({ ok: true });
     } catch (e) {
       return jsonRes({ ok: false, error: "登録に失敗しました(" + String(e && e.message || e).slice(0, 60) + ")" }, 400);
@@ -8006,7 +8027,7 @@ async function btxHandle(request, env, url) {
   if (path === "/btx/webauthn/login/options" && request.method === "POST") {
     const challenge = _waB64u(crypto.getRandomValues(new Uint8Array(32)));
     const cid = crypto.randomUUID().replaceAll("-", "");
-    await env.BLUETALK_KV.put("btx_wa_chal_login_" + cid, challenge, { expirationTtl: 300 });
+    await btKvPut2(env, "btx_wa_chal_login_" + cid, challenge, 300);
     return jsonRes({ ok: true, cid, publicKey: {
       challenge, rpId: "bluetalk.by-youhei.workers.dev",
       userVerification: "preferred", timeout: 120000
@@ -8015,15 +8036,15 @@ async function btxHandle(request, env, url) {
   if (path === "/btx/webauthn/login/verify" && request.method === "POST") {
     let b = {}; try { b = await request.json(); } catch (e) {}
     const cid = String(b.cid || "");
-    const challenge = cid ? await env.BLUETALK_KV.get("btx_wa_chal_login_" + cid) : null;
+    const challenge = cid ? await btKvGet2(env, "btx_wa_chal_login_" + cid) : null;
     if (!challenge) return jsonRes({ ok: false, error: "時間切れ。もう一度やってね" }, 400);
     try {
       const credId = String(b.id || "");
-      const users = JSON.parse(await env.BLUETALK_KV.get("bluetalk:table:users") || "[]");
+      const users = JSON.parse(await btKvGet2(env, "bluetalk:table:users") || "[]");
       let owner = null, cred = null;
       for (const u of users) {
         if (u.deleted || u.banned) continue;
-        const list = JSON.parse(await env.BLUETALK_KV.get("btx_webauthn_" + u.id) || "[]");
+        const list = JSON.parse(await btKvGet2(env, "btx_webauthn_" + u.id) || "[]");
         const found = list.filter((c) => c.id === credId)[0];
         if (found) { owner = u; cred = found; break; }
       }
@@ -8054,9 +8075,9 @@ async function btxHandle(request, env, url) {
         verified = await crypto.subtle.verify({ name: "RSASSA-PKCS1-v1_5" }, key, sig, signed);
       }
       if (!verified) return jsonRes({ ok: false, error: "確認に失敗しました" }, 401);
-      await env.BLUETALK_KV.delete("btx_wa_chal_login_" + cid);
+      await btKvDel2(env, "btx_wa_chal_login_" + cid);
       const token = await btSessIssue(env, owner.id);
-      return jsonRes({ ok: true, id: owner.id, display_name: owner.display_name || "", token });
+      return btLoginJson(env, owner.id, { display_name: owner.display_name || "" });
     } catch (e) {
       return jsonRes({ ok: false, error: "ログインに失敗しました" }, 400);
     }
@@ -8072,18 +8093,18 @@ async function btxHandle(request, env, url) {
     const fd = Array.isArray(b.d) ? b.d : null;
     if (!fuid || !fd || fd.length !== 128)
       return jsonRes({ ok: false, error: "\u30C7\u30FC\u30BF\u304C\u8DB3\u308A\u307E\u305B\u3093" }, 400);
-    const fraw = await env.BLUETALK_KV.get("bluetalk:table:users");
+    const fraw = await btKvGet2(env, "bluetalk:table:users");
     const fusers = fraw ? JSON.parse(fraw) : [];
     const fu = fusers.filter((x) => String(x.id) === fuid)[0];
     if (!fu)
       return jsonRes({ ok: false, error: "\u30E6\u30FC\u30B6\u30FC\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093" }, 404);
     if (!(await btPwVerify(fu.password, fpw)))
       return jsonRes({ ok: false, error: "\u30D1\u30B9\u30EF\u30FC\u30C9\u304C\u9055\u3044\u307E\u3059" }, 401);
-    await kvRetry(() => env.BLUETALK_KV.put("btx_face_" + fuid, JSON.stringify({ d: fd.map(Number), set: Date.now() })));
+    await kvRetry(() => btKvPut2(env, "btx_face_" + fuid, JSON.stringify({ d: fd.map(Number), set: Date.now() })));
     try {
-      const _all = JSON.parse(await env.BLUETALK_KV.get("btx_face_all") || "{}");
+      const _all = JSON.parse(await btKvGet2(env, "btx_face_all") || "{}");
       _all[fuid] = fd.map(Number);
-      await env.BLUETALK_KV.put("btx_face_all", JSON.stringify(_all));
+      await btKvPut2(env, "btx_face_all", JSON.stringify(_all));
       globalThis.__btFaceAll = { at: Date.now(), value: _all };
     } catch (e) {}
     return jsonRes({ ok: true });
@@ -8098,14 +8119,14 @@ async function btxHandle(request, env, url) {
     const ld = Array.isArray(b.d) ? b.d.map(Number) : null;
     if (!ld || ld.length !== 128)
       return jsonRes({ ok: false, error: "\u30C7\u30FC\u30BF\u304C\u8DB3\u308A\u307E\u305B\u3093" }, 400);
-    const lraw = await env.BLUETALK_KV.get("bluetalk:table:users");
+    const lraw = await btKvGet2(env, "bluetalk:table:users");
     const lusers = lraw ? JSON.parse(lraw) : [];
     let _fall = null;
     try {
       if (globalThis.__btFaceAll && Date.now() - globalThis.__btFaceAll.at < 6e4)
         _fall = globalThis.__btFaceAll.value;
       else {
-        _fall = JSON.parse(await env.BLUETALK_KV.get("btx_face_all") || "null");
+        _fall = JSON.parse(await btKvGet2(env, "btx_face_all") || "null");
         if (_fall) globalThis.__btFaceAll = { at: Date.now(), value: _fall };
       }
     } catch (e) {}
@@ -8113,11 +8134,11 @@ async function btxHandle(request, env, url) {
       _fall = {};
       await Promise.all(lusers.map(async (u) => {
         try {
-          const fr = await env.BLUETALK_KV.get("btx_face_" + u.id);
+          const fr = await btKvGet2(env, "btx_face_" + u.id);
           if (fr) { const fo = JSON.parse(fr); if (Array.isArray(fo.d)) _fall[u.id] = fo.d; }
         } catch (e) {}
       }));
-      try { await env.BLUETALK_KV.put("btx_face_all", JSON.stringify(_fall)); } catch (e) {}
+      try { await btKvPut2(env, "btx_face_all", JSON.stringify(_fall)); } catch (e) {}
       globalThis.__btFaceAll = { at: Date.now(), value: _fall };
     }
     let best = null, bestScore = 0.55;
@@ -8139,7 +8160,7 @@ async function btxHandle(request, env, url) {
       }
     }
     if (!best) { await btRateHit(env, request, "face"); return jsonRes({ ok: false, error: "\u9854\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093\u3067\u3057\u305F\u3002PIN\u304B\u30D1\u30B9\u30EF\u30FC\u30C9\u3067\u5165\u3063\u3066\u306D" }, 401); }
-    return jsonRes({ ok: true, id: best.id, display_name: best.display_name || "", token: await btSessIssue(env, best.id) });
+    return btLoginJson(env, best.id, { display_name: best.display_name || "" });
   }
   if (path === "/btx/logout-all" && request.method === "GET") {
     const page = '<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>全端末ログアウト - BlueTalk</title><style>body{font-family:system-ui,sans-serif;margin:24px;line-height:1.7}button{display:block;width:100%;padding:14px;margin:12px 0;border:0;border-radius:12px;font-size:16px;font-weight:700}.a{background:#1877f2;color:#fff}.b{background:#e5484d;color:#fff}</style></head><body><h1>全端末ログアウト</h1><p>他の端末でログインしているセッションを全部無効にします。反映まで最大5分ほどかかる場合があります。</p><button class="a" id="keep">この端末だけ残して、他をログアウト</button><button class="b" id="all">この端末も含めて全部ログアウト</button><p id="msg"></p><script>function go(keep){var t="";try{t=localStorage.getItem("btx_sess")||""}catch(e){}fetch("/btx/logout-all",{method:"POST",headers:{"content-type":"application/json","Authorization":"Bearer "+t},body:JSON.stringify({keep_current:keep})}).then(function(r){return r.json()}).then(function(j){if(j&&j.ok){if(keep&&j.token){try{localStorage.setItem("btx_sess",j.token);document.cookie="btx_sess_c="+j.token+"; Max-Age=15552000; Path=/; SameSite=Lax"}catch(e){}document.getElementById("msg").textContent="完了しました。他の端末はログアウトされます。"}else{try{localStorage.removeItem("btx_sess");localStorage.removeItem("bt_current_user");document.cookie="btx_sess_c=; Max-Age=0; Path=/"}catch(e){}location.href="/"}}else{document.getElementById("msg").textContent="失敗しました。ログインしてから開いてください。"}}).catch(function(){document.getElementById("msg").textContent="通信に失敗しました。"})}document.getElementById("keep").onclick=function(){go(true)};document.getElementById("all").onclick=function(){if(confirm("全部ログアウトしますか？"))go(false)};</' + 'script></body></html>';
@@ -8165,14 +8186,14 @@ async function btxHandle(request, env, url) {
     const np = String(b.new_password || "").trim();
     if (np.length < 4 || np.length > 40)
       return jsonRes({ error: "\u65B0\u3057\u3044\u30D1\u30B9\u30EF\u30FC\u30C9\u306F4\u301C40\u6587\u5B57\u306B\u3057\u3066" }, 400);
-    await kvRetry(async () => env.BLUETALK_KV.put("btx_admin_pin", await btPwHash(np)));
+    await kvRetry(async () => btKvPut2(env, "btx_admin_pin", await btPwHash(np)));
     return jsonRes({ ok: true });
   }
   if (path === "/btx/pulse" && request.method === "GET") {
     const _now = Date.now();
     if (!globalThis.__btPulse || _now - globalThis.__btPulse.at > 60000) {
       let _ver = null;
-      try { _ver = JSON.parse(await env.BLUETALK_KV.get("btx_version") || "null"); } catch (e) {}
+      try { _ver = JSON.parse(await btKvGet2(env, "btx_version") || "null"); } catch (e) {}
       globalThis.__btPulse = { at: _now, body: { ok: true, version: _ver && _ver.version || null, ts: _now } };
     }
     return jsonRes(globalThis.__btPulse.body, 200, { "cache-control": "private, max-age=30" });
@@ -8199,7 +8220,7 @@ async function btxHandle(request, env, url) {
     try {
       const t = await btB2Test(env, cfg);
       cfg.bucketId = t.bucketId; cfg.bucketName = t.bucketName;
-      await kvRetry(() => env.BLUETALK_KV.put("btx_b2_config", JSON.stringify(cfg)));
+      await kvRetry(() => btKvPut2(env, "btx_b2_config", JSON.stringify(cfg)));
       BT_B2_CACHE.at = 0; BT_B2_CACHE.cfg = null;
       return jsonRes({ ok: true, bucket: t.bucketName });
     } catch (e) {
@@ -8210,7 +8231,7 @@ async function btxHandle(request, env, url) {
     if (request.method === "GET") {
       const _ps = await getPosts(env);
       try {
-        const _raw = await env.BLUETALK_KV.get("bluetalk:table:users");
+        const _raw = await btKvGet2(env, "bluetalk:table:users");
         const _ul = _raw ? JSON.parse(_raw) : [];
         const _byId = {}, _byName = {};
         for (const _u of _ul) {
@@ -8306,7 +8327,7 @@ async function btxHandle(request, env, url) {
       const uid2 = "u" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
       const pid2 = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
       const info2 = { postId: pid2, chunkSize: CH, user: await resolveAuthor(env, b.user), text: String(b.text || "").slice(0, 2e3), files: inFiles, total: tot, official: oid, ts: Date.now() };
-      await kvRetry(() => env.BLUETALK_KV.put("btx_upload_" + uid2, JSON.stringify(info2), { expirationTtl: 86400 }));
+      await kvRetry(() => btKvPut2(env, "btx_upload_" + uid2, JSON.stringify(info2), 86400));
       return jsonRes({ ok: true, uploadId: uid2, total: tot });
     }
     const name = String(b.name || "file").slice(0, 120);
@@ -8318,7 +8339,7 @@ async function btxHandle(request, env, url) {
     const official = !!(b.admin_token && await isAdmin2(env, String(b.admin_token)));
     const uploadId = "u" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     const info = { user: await resolveAuthor(env, b.user), text: String(b.text || "").slice(0, 2e3), name, ctype, size, total, official, ts: Date.now() };
-    await kvRetry(() => env.BLUETALK_KV.put("btx_upload_" + uploadId, JSON.stringify(info), { expirationTtl: 86400 }));
+    await kvRetry(() => btKvPut2(env, "btx_upload_" + uploadId, JSON.stringify(info), 86400));
     return jsonRes({ ok: true, uploadId, total });
   }
   if (path.startsWith("/btx/voom/upload/")) {
@@ -8327,7 +8348,7 @@ async function btxHandle(request, env, url) {
     const uploadId = seg[4] || "";
     if (!/^u[a-z0-9]+$/.test(uploadId))
       return jsonRes({ error: "uploadId\u304C\u4E0D\u6B63" }, 400);
-    const infoRaw = await env.BLUETALK_KV.get("btx_upload_" + uploadId);
+    const infoRaw = await btKvGet2(env, "btx_upload_" + uploadId);
     if (!infoRaw)
       return jsonRes({ error: "\u30A2\u30C3\u30D7\u30ED\u30FC\u30C9\u304C\u6D88\u3048\u305F(24\u6642\u9593\u3067\u7121\u52B9)\u3002\u3082\u3046\u4E00\u5EA6\u6700\u521D\u304B\u3089\u9001\u3063\u3066" }, 404);
     const info = JSON.parse(infoRaw);
@@ -8373,14 +8394,14 @@ async function btxHandle(request, env, url) {
           for (let _kk = 0; _kk < info.files[_fi].chunks; _kk++) {
             if (_have.has(_kk))
               continue;
-            const c = await env.BLUETALK_KV.get("btx_media_" + info.postId + "_" + _fi + "_" + _kk, { type: "arrayBuffer" });
+            const c = await btKvGet2(env, "btx_media_" + info.postId + "_" + _fi + "_" + _kk, { type: "arrayBuffer" });
             if (!c && !(await btB2Exists(env, "voom-parts/" + info.postId + "/" + _fi + "/" + _kk)))
               missing.push(_fi + ":" + _kk);
           }
         }
       } else {
         for (let i = 0; i < info.total; i++) {
-          const c = await env.BLUETALK_KV.get("btx_chunk_" + uploadId + "_" + i);
+          const c = await btKvGet2(env, "btx_chunk_" + uploadId + "_" + i);
           if (!c)
             missing.push(i);
         }
@@ -8411,7 +8432,7 @@ async function btxHandle(request, env, url) {
         posts.length = 100;
       await putPosts(env, posts);
       try {
-        await env.BLUETALK_KV.delete("btx_upload_" + uploadId);
+        await btKvDel2(env, "btx_upload_" + uploadId);
       } catch (e7) {
       }
       return jsonRes({ ok: true, post });
@@ -8449,7 +8470,7 @@ async function btxHandle(request, env, url) {
     let arr = [];
     try { arr = JSON.parse(await btD1KvGet(env, "btx_errlog_d1") || "[]"); } catch (e) {}
     if (!Array.isArray(arr) || !arr.length) {
-      try { arr = JSON.parse(await env.BLUETALK_KV.get("btx_errlog") || "[]"); } catch (e) {}
+      try { arr = JSON.parse(await btKvGet2(env, "btx_errlog") || "[]"); } catch (e) {}
     }
     return jsonRes(arr);
   }
@@ -8619,7 +8640,7 @@ async function btxHandle(request, env, url) {
     return jsonRes({ ok: true });
   }
   if (path === "/btx/pro/users" && request.method === "GET") {
-    const v = await env.BLUETALK_KV.get("btx_pro_users");
+    const v = await btKvGet2(env, "btx_pro_users");
     return jsonRes(v ? JSON.parse(v) : []);
   }
   if (path === "/btx/pro" && request.method === "POST") {
@@ -8629,25 +8650,25 @@ async function btxHandle(request, env, url) {
     const user = String(b.user || "").slice(0, 50);
     if (!user)
       return jsonRes({ error: "\u30E6\u30FC\u30B6\u30FC\u540D\u304C\u7A7A" }, 400);
-    const v = await env.BLUETALK_KV.get("btx_pro_users");
+    const v = await btKvGet2(env, "btx_pro_users");
     let list = v ? JSON.parse(v) : [];
     if (b.action === "add") {
       if (list.indexOf(user) === -1)
         list.push(user);
     } else
       list = list.filter((x) => x !== user);
-    await kvRetry(() => env.BLUETALK_KV.put("btx_pro_users", JSON.stringify(list)));
+    await kvRetry(() => btKvPut2(env, "btx_pro_users", JSON.stringify(list)));
     return jsonRes({ ok: true, users: list });
   }
   if (path === "/btx/ads/enabled") {
-    const v = await env.BLUETALK_KV.get("btx_ads_enabled");
+    const v = await btKvGet2(env, "btx_ads_enabled");
     return jsonRes({ enabled: v === "1" });
   }
   if (path === "/btx/ads/toggle" && request.method === "POST") {
     const b = await request.json();
     if (!(b.admin_token && await isAdmin2(env, String(b.admin_token))))
       return jsonRes({ error: "\u7BA1\u7406\u8005\u306E\u307F\u64CD\u4F5C\u3067\u304D\u307E\u3059" }, 403);
-    await kvRetry(() => env.BLUETALK_KV.put("btx_ads_enabled", b.enabled === false ? "0" : "1"));
+    await kvRetry(() => btKvPut2(env, "btx_ads_enabled", b.enabled === false ? "0" : "1"));
     return jsonRes({ ok: true, enabled: b.enabled !== false });
   }
   if (path.startsWith("/btx/banner/")) {
@@ -8717,12 +8738,12 @@ async function btxHandle(request, env, url) {
       const _auid = await btSessUid(request, env);
       if (_auid) {
         try {
-          const _us = JSON.parse(await env.BLUETALK_KV.get("bluetalk:table:users") || "[]");
+          const _us = JSON.parse(await btKvGet2(env, "bluetalk:table:users") || "[]");
           const _me = _us.find((x) => String(x.id) === _auid);
           if (_me && (_me.ads_off || _me.pro)) return jsonRes([]);
         } catch (e) {}
       }
-      const r = await env.BLUETALK_KV.get("btx_ads");
+      const r = await btKvGet2(env, "btx_ads");
       return jsonRes(r ? JSON.parse(r) : DEFAULT_ADS);
     }
     if (request.method === "POST") {
@@ -8738,12 +8759,12 @@ async function btxHandle(request, env, url) {
       };
       if (!ad.title || ad.url.indexOf("https://") !== 0)
         return jsonRes({ error: "\u540D\u524D\u3068\u3001https://\u3067\u59CB\u307E\u308BURL\u306F\u5FC5\u9808" }, 400);
-      const cur = await env.BLUETALK_KV.get("btx_ads");
+      const cur = await btKvGet2(env, "btx_ads");
       const list = cur ? JSON.parse(cur) : DEFAULT_ADS.slice();
       list.unshift(ad);
       if (list.length > 20)
         list.length = 20;
-      await kvRetry(() => env.BLUETALK_KV.put("btx_ads", JSON.stringify(list)));
+      await kvRetry(() => btKvPut2(env, "btx_ads", JSON.stringify(list)));
       return jsonRes({ ok: true, ad });
     }
   }
@@ -8751,9 +8772,9 @@ async function btxHandle(request, env, url) {
     const b = await request.json();
     if (!(b.admin_token && await isAdmin2(env, String(b.admin_token))))
       return jsonRes({ error: "\u7BA1\u7406\u8005\u306E\u307F\u64CD\u4F5C\u3067\u304D\u307E\u3059" }, 403);
-    const cur = await env.BLUETALK_KV.get("btx_ads");
+    const cur = await btKvGet2(env, "btx_ads");
     const list = (cur ? JSON.parse(cur) : DEFAULT_ADS.slice()).filter((x) => x.id !== b.id);
-    await kvRetry(() => env.BLUETALK_KV.put("btx_ads", JSON.stringify(list)));
+    await kvRetry(() => btKvPut2(env, "btx_ads", JSON.stringify(list)));
     return jsonRes({ ok: true });
   }
   if (path.startsWith("/btx/chatmedia/")) {
@@ -8825,6 +8846,19 @@ async function btxHandle(request, env, url) {
       return jsonRes([]);
     return jsonRes(await btSigGet(env, callId, to));
   }
+  if (path === "/btx/session" && request.method === "GET") {
+    const _suid9 = await btSessUid(request, env);
+    if (!_suid9) return jsonRes({ ok: false }, 401);
+    let _dn9 = "";
+    try {
+      const _us9 = await readTable(env, "users");
+      const _me9 = _us9.filter((x) => String(x.id) === String(_suid9))[0];
+      if (!_me9 || _me9.deleted || _me9.banned) return jsonRes({ ok: false }, 401);
+      _dn9 = _me9.display_name || "";
+    } catch (e) {}
+    const _tok9 = btBearer(request);
+    return jsonRes({ ok: true, id: _suid9, display_name: _dn9 }, 200, _tok9 ? { "set-cookie": "btx_sess_c=" + _tok9 + "; Max-Age=15552000; Path=/; SameSite=Lax; Secure" } : undefined);
+  }
   if (path === "/btx/login" && request.method === "POST") {
     let b = {};
     try {
@@ -8837,7 +8871,7 @@ async function btxHandle(request, env, url) {
       return jsonRes({ ok: false });
     let users = null;
     {
-      const raw = await env.BLUETALK_KV.get("bluetalk:table:users");
+      const raw = await btKvGet2(env, "bluetalk:table:users");
       users = raw ? JSON.parse(raw) : [];
     }
     const nm = uname.toLowerCase();
@@ -8845,7 +8879,7 @@ async function btxHandle(request, env, url) {
     const u = users.filter((x) => String(x.username || "").toLowerCase() === nm || String(x.id) === uname)[0];
     if (!u || u.deleted || u.banned) { await btRateHit(env, request, "login"); return jsonRes({ ok: false }); }
     if (b.pin != null && String(b.pin) !== "") {
-      const praw = await env.BLUETALK_KV.get("btx_pin_" + u.id);
+      const praw = await btKvGet2(env, "btx_pin_" + u.id);
       if (!praw)
         return jsonRes({ ok: false, error: "PIN\u304C\u8A2D\u5B9A\u3055\u308C\u3066\u3044\u307E\u305B\u3093" }, 401);
       let po = {};
@@ -8854,16 +8888,16 @@ async function btxHandle(request, env, url) {
       } catch (e) {
       }
       if (!po.h || po.h !== await pinHash(u.id, String(b.pin))) { await btRateHit(env, request, "login"); return jsonRes({ ok: false, error: "PIN\u304C\u9055\u3044\u307E\u3059" }, 401); }
-      return jsonRes({ ok: true, id: u.id, display_name: u.display_name || "", token: await btSessIssue(env, u.id) });
+      return btLoginJson(env, u.id, { display_name: u.display_name || "" });
     }
     const ok = await btPwVerify(u.password, pw);
-    if (!ok) { await btRateHit(env, request, "login"); return jsonRes({ ok: false }); }
+    if (!ok) { await btRateHit(env, request, "login"); return jsonRes({ ok: false, error: "ID\u307E\u305F\u306F\u30D1\u30B9\u30EF\u30FC\u30C9\u304C\u9055\u3044\u307E\u3059" }, 401); }
     if (String(u.password || "").indexOf("pbkdf2$") !== 0) {
       u.password = await btPwHash(pw);
       u.updated_at = Date.now();
       try { await kvRetry(() => btKvPut2(env, "bluetalk:table:users", JSON.stringify(users))); } catch (e) {}
     }
-    return jsonRes({ ok: true, id: u.id, display_name: u.display_name || "", token: await btSessIssue(env, u.id) });
+    return btLoginJson(env, u.id, { display_name: u.display_name || "" });
   }
   if (path === "/btx/admin/users" && request.method === "GET") {
     const tok = url.searchParams.get("token") || "";
@@ -9077,7 +9111,7 @@ async function getPartBuf(env, pid, fi, kk) {
   if (!(d && d.byteLength)) {
     d = await d1GetPart(env, pid, fi, kk);
     if (!(d && d.byteLength)) {
-      const k = await env.BLUETALK_KV.get("btx_media_" + pid + "_" + fi + "_" + kk, { type: "arrayBuffer" });
+      const k = await btKvGet2(env, "btx_media_" + pid + "_" + fi + "_" + kk, { type: "arrayBuffer" });
       d = k ? new Uint8Array(k) : null;
     }
     if (d && d.byteLength) { try { await btB2Put(env, "voom-parts/" + pid + "/" + fi + "/" + kk, d, "application/octet-stream"); } catch (eMig) {} }
@@ -9211,7 +9245,7 @@ async function btxBlockCheck(request, env, url) {
       if (typeof BT_BLOCKCACHE !== "undefined" && BT_BLOCKCACHE.at && Date.now() - BT_BLOCKCACHE.at < 60000) {
         list = BT_BLOCKCACHE.list;
       } else {
-        const raw = await env.BLUETALK_KV.get("btx_blocked_ips");
+        const raw = await btKvGet2(env, "btx_blocked_ips");
         list = raw ? JSON.parse(raw) : [];
         if (typeof BT_BLOCKCACHE !== "undefined") { BT_BLOCKCACHE.list = list; BT_BLOCKCACHE.at = Date.now(); }
       }
@@ -9266,7 +9300,7 @@ async function handleVoomMedia(request, env, url, path) {
     const _ix = _s.length > 5 && _s[5] !== "" ? parseInt(_s[5], 10) : -1;
     if (false && _pid && _ix >= 0) {
       try {
-        const _w = await env.BLUETALK_KV.get("btx_media_whole_" + _pid + "_" + _ix, { type: "arrayBuffer" });
+        const _w = await btKvGet2(env, "btx_media_whole_" + _pid + "_" + _ix, { type: "arrayBuffer" });
         if (_w && _w.byteLength) {
           const _ct = "video/mp4";
           const _rh = request.headers.get("range") || "";
@@ -9418,7 +9452,7 @@ async function handleVoomMedia(request, env, url, path) {
   if (p0 && p0.media && p0.media.uploadId) {
     const parts2 = [];
     for (let i = 0; i < (p0.media.chunks || 0); i++) {
-      const c = await env.BLUETALK_KV.get("btx_chunk_" + p0.media.uploadId + "_" + i, { type: "arrayBuffer" });
+      const c = await btKvGet2(env, "btx_chunk_" + p0.media.uploadId + "_" + i, { type: "arrayBuffer" });
       if (!c)
         return res("media part missing", 404);
       parts2.push(c);
@@ -9500,7 +9534,7 @@ var worker_default2 = {
         try {
           const _ah = String(request.headers.get("authorization") || "");
           const _tk0 = _ah.indexOf("Bearer ") === 0 ? _ah.slice(7) : _ah;
-          const _adm = /* @__PURE__ */ __name2(async () => _tk0 ? await env.BLUETALK_KV.get("btx_admin_" + _tk0) === "1" : false, "_adm");
+          const _adm = /* @__PURE__ */ __name2(async () => _tk0 ? await btKvGet2(env, "btx_admin_" + _tk0) === "1" : false, "_adm");
           const _getU = /* @__PURE__ */ __name2(async () => {
             const _r = await btKvGet2(env, "bluetalk:table:users");
             return _r ? JSON.parse(_r) : [];
@@ -9523,7 +9557,7 @@ var worker_default2 = {
               return jsonRes({ ok: false, error: "invalid credentials" }, 401);
             }
             const tk = "a" + crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
-            await env.BLUETALK_KV.put("btx_admin_" + tk, "1", { expirationTtl: 28800 });
+            await btKvPut2(env, "btx_admin_" + tk, "1", 28800);
             return jsonRes({ ok: true, token: tk });
           }
           if (!await _adm())
@@ -9541,7 +9575,7 @@ var worker_default2 = {
             if (request.method === "DELETE") {
               const _tU = us[ix];
               try {
-                await kvRetry(() => env.BLUETALK_KV.put("btx_tomb_" + String(_tU.id), JSON.stringify({ user: { ..._tU, password: "" }, deleted_at: Date.now(), via: "admin" }), { expirationTtl: 2592e3 }));
+                await kvRetry(() => btKvPut2(env, "btx_tomb_" + String(_tU.id), JSON.stringify({ user: { ..._tU, password: "" }, deleted_at: Date.now(), via: "admin" }), 2592e3));
               } catch (eT1) {
               }
               us = us.filter((x, i) => i !== ix);
@@ -9575,12 +9609,12 @@ var worker_default2 = {
             return jsonRes({ ok: true, user: u });
           }
           if (_p === "/api/admin/settings" && request.method === "GET") {
-            const en = await env.BLUETALK_KV.get("btx_ads_enabled");
+            const en = await btKvGet2(env, "btx_ads_enabled");
             let bytes = 0;
             const names = ["users", "conversations", "messages", "appeals", "stickers", "keep_memos", "friendships", "calls", "call_signals"];
             for (let i = 0; i < names.length; i++) {
               try {
-                const vv = await env.BLUETALK_KV.get("bluetalk:table:" + names[i]);
+                const vv = await btKvGet2(env, "bluetalk:table:" + names[i]);
                 if (vv)
                   bytes += vv.length;
               } catch (e) {
@@ -9594,7 +9628,7 @@ var worker_default2 = {
             }
             let maxf = 0;
             try {
-              const mf = await env.BLUETALK_KV.get("btx_max_file_bytes");
+              const mf = await btKvGet2(env, "btx_max_file_bytes");
               maxf = Number(mf) || 0;
             } catch (e) {
             }
@@ -9607,13 +9641,13 @@ var worker_default2 = {
             } catch (e) {
             }
             if ("adsEnabled" in b)
-              await kvRetry(() => env.BLUETALK_KV.put("btx_ads_enabled", b.adsEnabled ? "1" : "0"));
+              await kvRetry(() => btKvPut2(env, "btx_ads_enabled", b.adsEnabled ? "1" : "0"));
             return jsonRes({ ok: true });
           }
           if (_p === "/api/admin/conversations" && request.method === "GET") {
             const us = await _getU();
-            const cRaw = await env.BLUETALK_KV.get("bluetalk:table:conversations");
-            const mRaw = await env.BLUETALK_KV.get("bluetalk:table:messages");
+            const cRaw = await btKvGet2(env, "bluetalk:table:conversations");
+            const mRaw = await btKvGet2(env, "bluetalk:table:messages");
             let convs = [];
             let msgs = [];
             try {
@@ -9633,7 +9667,7 @@ var worker_default2 = {
             return jsonRes({ conversations: convs, messages: msgs, users: us });
           }
           if (_p === "/api/admin/appeals") {
-            const aRaw = await env.BLUETALK_KV.get("bluetalk:table:appeals");
+            const aRaw = await btKvGet2(env, "bluetalk:table:appeals");
             let app = [];
             try {
               app = aRaw ? JSON.parse(aRaw) : [];
@@ -9650,7 +9684,7 @@ var worker_default2 = {
               b = await request.json();
             } catch (e) {
             }
-            const aRaw = await env.BLUETALK_KV.get("bluetalk:table:appeals");
+            const aRaw = await btKvGet2(env, "bluetalk:table:appeals");
             let app = [];
             try {
               app = aRaw ? JSON.parse(aRaw) : [];
@@ -9727,14 +9761,14 @@ var worker_default2 = {
         const an = String(ab.username || "").trim().toLowerCase();
         if (!an)
           return jsonRes({ ok: false, error: "ID\u3092\u5165\u308C\u3066\u304F\u3060\u3055\u3044" }, 400);
-        const aRaw = await env.BLUETALK_KV.get("bluetalk:table:users");
+        const aRaw = await btKvGet2(env, "bluetalk:table:users");
         const aUsers = aRaw ? JSON.parse(aRaw) : [];
         const au = aUsers.filter((x) => !x.deleted && !x.banned && (String(x.username || "").toLowerCase() === an || String(x.display_name || "").toLowerCase() === an || String(x.id) === ab.username))[0];
         if (!au)
           return jsonRes({ ok: false, error: "ID\u307E\u305F\u306F\u30D1\u30B9\u30EF\u30FC\u30C9\u304C\u9055\u3044\u307E\u3059" }, 401);
         let aOk = false;
         if (ab.pin != null && String(ab.pin) !== "") {
-          const praw = await env.BLUETALK_KV.get("btx_pin_" + au.id);
+          const praw = await btKvGet2(env, "btx_pin_" + au.id);
           let po = {};
           try {
             po = praw ? JSON.parse(praw) : {};
@@ -9750,15 +9784,15 @@ var worker_default2 = {
             return jsonRes({ ok: false, error: "ID\u307E\u305F\u306F\u30D1\u30B9\u30EF\u30FC\u30C9\u304C\u9055\u3044\u307E\u3059" }, 401);
         }
         const aTok = crypto.randomUUID().replace(/-/g, "") + Date.now().toString(36);
-        await env.BLUETALK_KV.put("btx_api_" + aTok, au.id, { expirationTtl: 2592e3 });
+        await btKvPut2(env, "btx_api_" + aTok, au.id, 2592e3);
         return jsonRes({ ok: true, token: aTok, user: { id: au.id, username: au.username || "", name: au.display_name || au.username || "" } });
       }
       const __apiTok = url.pathname === "/api/me" || url.pathname === "/api/messages/send" || url.pathname === "/api/messages" ? url.searchParams.get("token") || "" : "";
-      const __apiUid = __apiTok ? await env.BLUETALK_KV.get("btx_api_" + __apiTok) : null;
+      const __apiUid = __apiTok ? await btKvGet2(env, "btx_api_" + __apiTok) : null;
       if ((url.pathname === "/api/me" || url.pathname === "/api/messages") && !__apiUid)
         return jsonRes({ ok: false, error: "\u30C8\u30FC\u30AF\u30F3\u304C\u9055\u3044\u307E\u3059\u3002/api/login\u3067\u53D6\u5F97\u3057\u3066\u306D" }, 401);
       if (url.pathname === "/api/me" && request.method === "GET") {
-        const mRaw = await env.BLUETALK_KV.get("bluetalk:table:users");
+        const mRaw = await btKvGet2(env, "bluetalk:table:users");
         const mUs = mRaw ? JSON.parse(mRaw) : [];
         const mu = mUs.filter((x) => String(x.id) === String(__apiUid))[0];
         if (!mu)
@@ -9772,7 +9806,7 @@ var worker_default2 = {
         } catch (e) {
         }
         const sdTok = String(ab.token || "");
-        const sdUid = sdTok ? await env.BLUETALK_KV.get("btx_api_" + sdTok) : null;
+        const sdUid = sdTok ? await btKvGet2(env, "btx_api_" + sdTok) : null;
         if (!sdUid)
           return jsonRes({ ok: false, error: "\u30C8\u30FC\u30AF\u30F3\u304C\u9055\u3044\u307E\u3059\u3002/api/login\u3067\u53D6\u5F97\u3057\u3066\u306D" }, 401);
         const aTo = String(ab.to || "").trim();
@@ -9783,13 +9817,13 @@ var worker_default2 = {
           return jsonRes({ ok: false, error: "\u672C\u6587(text)\u3092\u5165\u308C\u3066\u304F\u3060\u3055\u3044" }, 400);
         if (aText.length > 1e5)
           return jsonRes({ ok: false, error: "\u672C\u6587\u304C\u9577\u3059\u304E\u307E\u3059(5000\u6587\u5B57\u307E\u3067)" }, 400);
-        const sRaw = await env.BLUETALK_KV.get("bluetalk:table:users");
+        const sRaw = await btKvGet2(env, "bluetalk:table:users");
         const sUs = sRaw ? JSON.parse(sRaw) : [];
         const sToQ = String(aTo || "").trim().toLowerCase();
         const sTo = sUs.filter((x) => !x.deleted && !x.banned && (String(x.username || "").toLowerCase() === sToQ || String(x.display_name || "").toLowerCase() === sToQ || String(x.id) === String(aTo)))[0] || null;
         if (!sTo)
           return jsonRes({ ok: false, error: "\u5B9B\u5148\u306E\u30E6\u30FC\u30B6\u30FC\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093" }, 404);
-        const cRaw = await env.BLUETALK_KV.get("bluetalk:table:conversations");
+        const cRaw = await btKvGet2(env, "bluetalk:table:conversations");
         const cArr = cRaw ? JSON.parse(cRaw) : [];
         let cv = cArr.filter((x) => Array.isArray(x.member_ids) && x.member_ids.length === 2 && x.member_ids.map(String).includes(String(sdUid)) && x.member_ids.map(String).includes(String(sTo.id)))[0];
         if (!cv) {
@@ -9797,7 +9831,7 @@ var worker_default2 = {
           cArr.push(cv);
           await kvRetry(() => btKvPut2(env, "bluetalk:table:conversations", JSON.stringify(cArr)));
         }
-        const mArr0 = await env.BLUETALK_KV.get("bluetalk:table:messages");
+        const mArr0 = await btKvGet2(env, "bluetalk:table:messages");
         const mArr = mArr0 ? JSON.parse(mArr0) : [];
         const rec = { id: crypto.randomUUID(), conversation_id: cv.id, sender_id: String(sdUid), type: "text", content: btLine72(aText), media_data: "", sticker_url: "", file_name: "", sent_at: Date.now(), created_at: Date.now() };
         mArr.push(rec);
@@ -9808,12 +9842,12 @@ var worker_default2 = {
         return jsonRes({ ok: true, message_id: rec.id, conversation_id: cv.id });
       }
       if (url.pathname === "/api/messages" && request.method === "GET") {
-        const cRaw = await env.BLUETALK_KV.get("bluetalk:table:conversations");
+        const cRaw = await btKvGet2(env, "bluetalk:table:conversations");
         const cArr = cRaw ? JSON.parse(cRaw) : [];
         const mine = cArr.filter((x) => Array.isArray(x.member_ids) && x.member_ids.map(String).includes(String(__apiUid))).map((x) => String(x.id));
         const cid = url.searchParams.get("conversation_id") || "";
         const ids = cid ? (mine.includes(String(cid)) ? [String(cid)] : []) : mine;
-        const mRaw = await env.BLUETALK_KV.get("bluetalk:table:messages");
+        const mRaw = await btKvGet2(env, "bluetalk:table:messages");
         const mArr = (mRaw ? JSON.parse(mRaw) : []).filter((x) => ids.includes(String(x.conversation_id)));
         mArr.sort((a, b) => (a.sent_at || 0) - (b.sent_at || 0));
         const lim = Math.min(Number(url.searchParams.get("limit")) || 50, 200);
@@ -9895,7 +9929,7 @@ var worker_default2 = {
       const ct = resp.headers.get("content-type") || "";
       if (ct.indexOf("text/html") !== -1) {
         if (resp.status >= 500) {
-          const cached = await env.BLUETALK_KV.get("btx_ui_cache");
+          const cached = await btKvGet2(env, "btx_ui_cache");
           if (cached)
             return new Response(cached, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "x-btx-cache": "fallback", "cache-control": "no-store" } });
         }
@@ -9904,8 +9938,8 @@ var worker_default2 = {
         if (url.pathname === "/admin.html") {
           html = html.split("</body>").join(BTX_VOOM_ADMIN + "</body>");
         }
-        html = html.split('src="js/auth.js"').join('src="/js/auth.js?v=39930"');
-        html = html.split('src="js/api.js"').join('src="/js/api.js?v=39930"');
+        html = html.split('src="js/auth.js"').join('src="/js/auth.js?v=39931"');
+        html = html.split('src="js/api.js"').join('src="/js/api.js?v=39931"');
         html = html.split("window.__btAdOn=true").join("window.__btAdOn=false");
         html = html.split("'BT 0926-O'").join("''");
         var adMarker = "if(window.__btAds)return;window.__btAds=1;";
@@ -9919,8 +9953,8 @@ var worker_default2 = {
         html = html.split("bindLongPress()}").join("bindLongPress();var _btlpT=setInterval(bindLongPress,1200);setTimeout(function(){try{clearInterval(_btlpT)}catch(e){}},30000)}");
         html = html.split("window.__btAdOn=true").join("window.__btAdOn=false");
         html = html.split("if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();").join("");
-        const inject = '<link rel="stylesheet" href="/btx/app.css?v=39930"><script src="/btx/app.js?v=39930"><\/script>';
-        const headInject = '<script>(function(){try{var W="https://bluetalk.by-youhei.workers.dev";try{var _ck=document.cookie.match(/(?:^|;\s*)btx_sess_c=([a-f0-9]{32,})/);var _ls=localStorage.getItem("btx_sess");if(!_ls&&_ck)localStorage.setItem("btx_sess",_ck[1]);else if(_ls&&(!_ck||_ck[1]!==_ls))document.cookie="btx_sess_c="+_ls+"; Max-Age=15552000; Path=/; SameSite=Lax";}catch(e){}try{var _rm=Storage.prototype.removeItem;Storage.prototype.removeItem=function(k){if(k==="bt_current_user"){try{localStorage.removeItem("btx_sess");document.cookie="btx_sess_c=; Max-Age=0; Path=/"}catch(e){}}return _rm.call(this,k)}}catch(e){}var cross=location.origin!==W;var of=window.fetch.bind(window);var P=["/btx/","/api/","/tables/","/media/","/bt-big/","/rt/"];function lg(u,s,e){try{of(W+"/btx/log",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({where:"fetch:"+s+(e?":x":""),msg:String(u).slice(0,280),origin:String(location.origin).slice(0,60),base:"",user:"",ua:String(navigator.userAgent).slice(0,80)})}).catch(function(){})}catch(x){}}function mapCall(u){try{if(u.indexOf("https://bluechat-")!==0)return null;var r0=u.slice(8);var sl=r0.indexOf("/");if(sl<0)return null;var hn=r0.slice(0,sl);if(hn.indexOf(".by-youhei.workers.dev")<0)return null;var kind=hn.slice(9).split("-")[0];if(kind!=="voice"&&kind!=="video"&&kind!=="call")return null;var rest=r0.slice(sl);var p18="/api/call/signals/";if(rest.indexOf(p18)===0){var seg=rest.slice(p18.length);var cid="";var qi=seg.indexOf("?");if(qi>=0){var qs=seg.slice(qi+1);seg=seg.slice(0,qi);var qp=qs.split("&");for(var z=0;z<qp.length;z++){if(qp[z].indexOf("call_id=")===0)cid=qp[z].slice(8);}}return W+"/btx/sigs?to="+encodeURIComponent(seg)+"&call_id="+encodeURIComponent(cid);}if(rest.indexOf("/api/call/signal")===0)return W+"/btx/sig";}catch(e){}return null;}window.fetch=function(i,n){var u=typeof i==="string"?i:(i&&i.url)||"";var mc2=mapCall(u);if(mc2){try{var _st=localStorage.getItem("btx_sess");if(_st){n=n||{};var _h=new Headers(n.headers||{});if(!_h.has("Authorization"))_h.set("Authorization","Bearer "+_st);n=Object.assign({},n,{headers:_h})}}catch(e){}return of(mc2,n)}var t=i;if(cross){var p=u;if(u.indexOf("://")>=0){try{var x2=new URL(u);if(x2.origin!==location.origin)return of(i,n);p=x2.pathname+x2.search}catch(x3){}}for(var k=0;k<P.length;k++){if(p.indexOf(P[k])===0||p.indexOf(P[k].slice(1))===0){t=W+(p.charAt(0)==="/"?p:"/"+p);break}}}try{var _st2=localStorage.getItem("btx_sess");var _ts=String(u||t);if(_st2&&(_ts.indexOf("://")<0||_ts.indexOf(W)===0||_ts.indexOf(location.origin)===0)&&(_ts.indexOf("tables/")>=0||_ts.indexOf("/btx/")>=0||_ts.indexOf("btx/")===0||_ts.indexOf("/api/")>=0||_ts.indexOf("api/")===0||_ts.charAt(0)==="/")){n=n||{};var _h2=new Headers(n.headers||{});if(!_h2.has("Authorization"))_h2.set("Authorization","Bearer "+_st2);n=Object.assign({},n,{headers:_h2})}}catch(e){}return of(t,n).then(function(r){try{var _ts2=String(u||t);if(r.ok&&(_ts2.indexOf("login")>=0||_ts2.indexOf("/btx/pin")>=0||(_ts2.indexOf("/tables/users")>=0&&n&&String(n.method||"GET").toUpperCase()==="POST"))){return r.clone().json().then(function(j){if(j&&j.token)try{localStorage.setItem("btx_sess",j.token);document.cookie="btx_sess_c="+j.token+"; Max-Age=15552000; Path=/; SameSite=Lax"}catch(e){}return r}).catch(function(){return r})}if(r.status===401&&_ts2.indexOf("/tables/")>=0){try{console.warn("[btx] 401",_ts2)}catch(e){}}}catch(e){}if(!r.ok&&String(t).indexOf("/tables/")>=0)lg(t,r.status,null);return r},function(e){lg(t,0,e);throw e})}}catch(e){}})();<\/script>';
+        const inject = '<link rel="stylesheet" href="/btx/app.css?v=39931"><script src="/btx/app.js?v=39931"><\/script>';
+        const headInject = '<script>(function(){try{var W="https://bluetalk.by-youhei.workers.dev";try{var _ck=document.cookie.match(/(?:^|;\s*)btx_sess_c=([a-f0-9]{32,})/);var _ls=localStorage.getItem("btx_sess");if(!_ls&&_ck)localStorage.setItem("btx_sess",_ck[1]);else if(_ls&&(!_ck||_ck[1]!==_ls))document.cookie="btx_sess_c="+_ls+"; Max-Age=15552000; Path=/; SameSite=Lax";}catch(e){}try{var _rm=Storage.prototype.removeItem;Storage.prototype.removeItem=function(k){if(k==="bt_current_user"){try{if(sessionStorage.getItem("btx_explicit_logout")==="1"){sessionStorage.removeItem("btx_explicit_logout");localStorage.removeItem("btx_sess");document.cookie="btx_sess_c=; Max-Age=0; Path=/; SameSite=Lax"}}catch(e){}}return _rm.call(this,k)};document.addEventListener("click",function(e){try{var t=e.target;if(t&&t.closest&&t.closest("#logoutBtn")){sessionStorage.setItem("btx_explicit_logout","1");localStorage.removeItem("btx_sess");document.cookie="btx_sess_c=; Max-Age=0; Path=/; SameSite=Lax"}}catch(x){}},true)}catch(e){}try{(function(){var cu=null,tok=null;try{cu=localStorage.getItem("bt_current_user");tok=localStorage.getItem("btx_sess")}catch(e){}var hasCk=/btx_sess_c=[a-f0-9]{32,}/.test(document.cookie||"");if(cu&&(tok||hasCk)){try{var last=Number(localStorage.getItem("btx_sess_refresh")||0);if(Date.now()-last>864e5){localStorage.setItem("btx_sess_refresh",String(Date.now()));fetch("/btx/session",{headers:tok?{"Authorization":"Bearer "+tok}:{}}).catch(function(){})}}catch(e){}return}if(cu||(!tok&&!hasCk))return;var tries=0;try{tries=Number(sessionStorage.getItem("btx_restore_tries")||0);if(tries>=2)return;sessionStorage.setItem("btx_restore_tries",String(tries+1))}catch(e){}fetch("/btx/session",{headers:tok?{"Authorization":"Bearer "+tok}:{}}).then(function(r){return r.ok?r.json():null}).then(function(j){if(!j||!j.ok||!j.id)return;var h=tok?{"Authorization":"Bearer "+tok}:{};return fetch("/tables/users/"+encodeURIComponent(j.id),{headers:h}).then(function(r2){if(!r2.ok)return;try{localStorage.setItem("bt_current_user",j.id);sessionStorage.removeItem("btx_restore_tries")}catch(e){}var p=location.pathname;if(p==="/"||p.indexOf("index")>=0)location.href="app.html"})}).catch(function(){})})()}catch(e){}var cross=location.origin!==W;var of=window.fetch.bind(window);var P=["/btx/","/api/","/tables/","/media/","/bt-big/","/rt/"];function lg(u,s,e){try{of(W+"/btx/log",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({where:"fetch:"+s+(e?":x":""),msg:String(u).slice(0,280),origin:String(location.origin).slice(0,60),base:"",user:"",ua:String(navigator.userAgent).slice(0,80)})}).catch(function(){})}catch(x){}}function mapCall(u){try{if(u.indexOf("https://bluechat-")!==0)return null;var r0=u.slice(8);var sl=r0.indexOf("/");if(sl<0)return null;var hn=r0.slice(0,sl);if(hn.indexOf(".by-youhei.workers.dev")<0)return null;var kind=hn.slice(9).split("-")[0];if(kind!=="voice"&&kind!=="video"&&kind!=="call")return null;var rest=r0.slice(sl);var p18="/api/call/signals/";if(rest.indexOf(p18)===0){var seg=rest.slice(p18.length);var cid="";var qi=seg.indexOf("?");if(qi>=0){var qs=seg.slice(qi+1);seg=seg.slice(0,qi);var qp=qs.split("&");for(var z=0;z<qp.length;z++){if(qp[z].indexOf("call_id=")===0)cid=qp[z].slice(8);}}return W+"/btx/sigs?to="+encodeURIComponent(seg)+"&call_id="+encodeURIComponent(cid);}if(rest.indexOf("/api/call/signal")===0)return W+"/btx/sig";}catch(e){}return null;}window.fetch=function(i,n){var u=typeof i==="string"?i:(i&&i.url)||"";var mc2=mapCall(u);if(mc2){try{var _st=localStorage.getItem("btx_sess");if(_st){n=n||{};var _h=new Headers(n.headers||{});if(!_h.has("Authorization"))_h.set("Authorization","Bearer "+_st);n=Object.assign({},n,{headers:_h})}}catch(e){}return of(mc2,n)}var t=i;if(cross){var p=u;if(u.indexOf("://")>=0){try{var x2=new URL(u);if(x2.origin!==location.origin)return of(i,n);p=x2.pathname+x2.search}catch(x3){}}for(var k=0;k<P.length;k++){if(p.indexOf(P[k])===0||p.indexOf(P[k].slice(1))===0){t=W+(p.charAt(0)==="/"?p:"/"+p);break}}}try{var _st2=localStorage.getItem("btx_sess");var _ts=String(u||t);if(_st2&&(_ts.indexOf("://")<0||_ts.indexOf(W)===0||_ts.indexOf(location.origin)===0)&&(_ts.indexOf("tables/")>=0||_ts.indexOf("/btx/")>=0||_ts.indexOf("btx/")===0||_ts.indexOf("/api/")>=0||_ts.indexOf("api/")===0||_ts.charAt(0)==="/")){n=n||{};var _h2=new Headers(n.headers||{});if(!_h2.has("Authorization"))_h2.set("Authorization","Bearer "+_st2);n=Object.assign({},n,{headers:_h2})}}catch(e){}return of(t,n).then(function(r){try{var _ts2=String(u||t);if(r.ok&&(_ts2.indexOf("login")>=0||_ts2.indexOf("/btx/pin")>=0||(_ts2.indexOf("/tables/users")>=0&&n&&String(n.method||"GET").toUpperCase()==="POST"))){return r.clone().json().then(function(j){if(j&&j.token)try{localStorage.setItem("btx_sess",j.token);document.cookie="btx_sess_c="+j.token+"; Max-Age=15552000; Path=/; SameSite=Lax"}catch(e){}return r}).catch(function(){return r})}if(r.status===401&&_ts2.indexOf("/tables/")>=0){try{console.warn("[btx] 401",_ts2)}catch(e){}}}catch(e){}if(!r.ok&&String(t).indexOf("/tables/")>=0)lg(t,r.status,null);return r},function(e){lg(t,0,e);throw e})}}catch(e){}})();<\/script>';
         const lower = html.toLowerCase();
         const hidx = lower.indexOf("<head");
         if (hidx >= 0) {
@@ -9931,10 +9965,10 @@ var worker_default2 = {
           html = headInject + inject + html;
         }
         try {
-          const ts = await env.BLUETALK_KV.get("btx_ui_ts");
+          const ts = await btKvGet2(env, "btx_ui_ts");
           if (!ts || Date.now() - Number(ts) > 864e5) {
-            await env.BLUETALK_KV.put("btx_ui_cache", html);
-            await env.BLUETALK_KV.put("btx_ui_ts", String(Date.now()));
+            await btKvPut2(env, "btx_ui_cache", html);
+            await btKvPut2(env, "btx_ui_ts", String(Date.now()));
           }
         } catch (e2) {
         }
