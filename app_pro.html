@@ -12,7 +12,7 @@
 <script>try{var q=new URLSearchParams(location.search).get('theme');if(q==='dark'||q==='light')localStorage.setItem('bt_dark_mode',q==='dark'?'1':'0');if(localStorage.getItem('bt_dark_mode')===null)localStorage.setItem('bt_dark_mode','1');document.documentElement.setAttribute('data-bt-theme',localStorage.getItem('bt_dark_mode')==='1'?'dark':'light')}catch(e){}</script><link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin><link rel="preconnect" href="https://stickershop.line-scdn.net" crossorigin><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="https://api.iconify.design/ic:baseline-chat-bubble.svg?color=%231877f2"></head>
 <body>
 <!-- BEGIN NATIVE APP LAYOUT -->
-<div class="app-shell bt-native" id="appShell" data-bt-native="3.101.3">
+<div class="app-shell bt-native" id="appShell" data-bt-native="3.102.0">
 
   <!-- ============ Left navigation rail ============ -->
   <aside class="nav-rail">
@@ -45,6 +45,7 @@
       <i class="fa-solid fa-magnifying-glass"></i>
       <input id="friendSearchInput" type="text" placeholder="IDで友だちを検索">
     </div>
+    <div id="btRequests" role="status" hidden></div>
     <div class="scroll-list" id="friendSearchResult"></div>
     <div class="section-label">友だちリスト</div>
     <div class="scroll-list" id="friendList"></div>
@@ -2065,7 +2066,7 @@ html:has(#appShell.bt-native) .modal-box input,html:has(#appShell.bt-native) .mo
  box-shadow:inset 0 1px 2px var(--lg-shadow)!important
 }
 
-/* v3.101.3 — reserve and anchor the native navigation independently of auto
+/* v3.102.0 — reserve and anchor the native navigation independently of auto
    grid sizing / legacy overlay state (including iPad embedded WebViews). */
 html body #appShell.bt-native{
   position:relative!important;
@@ -2092,6 +2093,21 @@ html body #appShell.bt-native>nav#btXdock.bn-tabbar{
     display:none!important
   }
 }
+
+html body #appShell.bt-native #btXdock>[data-requests]{position:relative!important}
+html body #appShell.bt-native #btXdock>[data-requests]::before{
+  content:attr(data-requests)!important;position:absolute!important;display:block!important;
+  top:0!important;left:calc(50% + 5px)!important;min-width:18px!important;height:18px!important;
+  padding:0 4px!important;box-sizing:border-box!important;background:#ff3b30!important;
+  color:white!important;border-radius:12px!important;font:700 12px/18px -apple-system,sans-serif!important;
+  text-align:center!important;z-index:3!important;pointer-events:none!important
+}
+#btRequests:not([hidden]){margin:4px 12px;padding:12px;background:rgba(50,133,255,.14);border-radius:16px;font-size:14px;max-height:32vh;overflow:auto;flex:none}
+#btRequests>div{display:flex;align-items:center;gap:6px;margin-top:8px}
+#btRequests span{flex:1;overflow-wrap:anywhere}
+#btRequests button,#btMembersList .mini-btn{background:#1473e6;color:white;border-radius:16px;border:0;padding:9px 12px}
+#btRequests button:last-child{background:#555e70}
+#btMembersList .mini-btn{display:block;margin:6px 0;width:100%;white-space:normal}
 </style>
 <script id="btNativeInteraction">/* UI-only: filter the conversations already rendered locally, never access an API. */
 (function(){

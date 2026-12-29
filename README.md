@@ -5,13 +5,16 @@
 BlueTalk は、Web ブラウザーで利用できる日本語のチャットサービスです。
 2026年6月29日、BlueChat として公開を開始しました。
 
-[![Current version](https://img.shields.io/badge/version-3.101.3-1677e8)](https://bluetalk.by-youhei.workers.dev/)
+[![Current version](https://img.shields.io/badge/version-3.102.0-1677e8)](https://bluetalk.by-youhei.workers.dev/)
 [![Deploy BlueTalk](https://github.com/d51youkun/d51youkun.github.io/actions/workflows/deploy-bluetalk.yml/badge.svg)](https://github.com/d51youkun/d51youkun.github.io/actions/workflows/deploy-bluetalk.yml)
 
 ## 利用する
 
 - **[BlueTalk 本体](https://bluetalk.by-youhei.workers.dev/)** — 現在のサービス
 - [BlueTalk ミラー](https://bluetalk.pages.dev/) — Cloudflare Pages
+
+### v3.102.0 — 通話・グループ招待・友だち申請
+検索からは申請と承認で友だちになります。マイQRは5分間・1回限りで、読み取ると即追加されます。グループのメンバー画面から参加していない友だちを招待できます。
 
 ### v3.101.3 — トークの読み込みを高速化
 会話ごとに最新50件を表示し、上にスクロールすると以前の履歴を追加。更新時は新着を差分取得。
