@@ -12,7 +12,7 @@
 <script>try{var q=new URLSearchParams(location.search).get('theme');if(q==='dark'||q==='light')localStorage.setItem('bt_dark_mode',q==='dark'?'1':'0');if(localStorage.getItem('bt_dark_mode')===null)localStorage.setItem('bt_dark_mode','1');document.documentElement.setAttribute('data-bt-theme',localStorage.getItem('bt_dark_mode')==='1'?'dark':'light')}catch(e){}</script><link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin><link rel="preconnect" href="https://stickershop.line-scdn.net" crossorigin><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="https://api.iconify.design/ic:baseline-chat-bubble.svg?color=%231877f2"></head>
 <body>
 <!-- BEGIN NATIVE APP LAYOUT -->
-<div class="app-shell bt-native" id="appShell" data-bt-native="3.101.2">
+<div class="app-shell bt-native" id="appShell" data-bt-native="3.101.3">
 
   <!-- ============ Left navigation rail ============ -->
   <aside class="nav-rail">
@@ -2065,7 +2065,7 @@ html:has(#appShell.bt-native) .modal-box input,html:has(#appShell.bt-native) .mo
  box-shadow:inset 0 1px 2px var(--lg-shadow)!important
 }
 
-/* v3.101.2 — reserve and anchor the native navigation independently of auto
+/* v3.101.3 — reserve and anchor the native navigation independently of auto
    grid sizing / legacy overlay state (including iPad embedded WebViews). */
 html body #appShell.bt-native{
   position:relative!important;
