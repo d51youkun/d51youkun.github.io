@@ -12,7 +12,7 @@
 <script>try{var q=new URLSearchParams(location.search).get('theme');if(q==='dark'||q==='light')localStorage.setItem('bt_dark_mode',q==='dark'?'1':'0');if(localStorage.getItem('bt_dark_mode')===null)localStorage.setItem('bt_dark_mode','1');document.documentElement.setAttribute('data-bt-theme',localStorage.getItem('bt_dark_mode')==='1'?'dark':'light')}catch(e){}</script><link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin><link rel="preconnect" href="https://stickershop.line-scdn.net" crossorigin><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="https://api.iconify.design/ic:baseline-chat-bubble.svg?color=%231877f2"></head>
 <body>
 <!-- BEGIN NATIVE APP LAYOUT -->
-<div class="app-shell bt-native" id="appShell" data-bt-native="3.101.1">
+<div class="app-shell bt-native" id="appShell" data-bt-native="3.101.2">
 
   <!-- ============ Left navigation rail ============ -->
   <aside class="nav-rail">
@@ -1805,7 +1805,7 @@ html body #appShell.bt-native #btXdock {
   box-shadow:inset 0 1px 0 rgba(255,255,255,.035)!important;backdrop-filter:blur(18px) saturate(150%)!important;-webkit-backdrop-filter:blur(18px) saturate(150%)!important;
   scrollbar-width:none
 }
-html[data-bt-x-hide="1"] body #appShell.bt-native>#btXdock{display:none!important}
+/* The legacy overlay flag is not a native dock visibility control. */
 html body #appShell.bt-native #btXdock>*{
   position:static!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;gap:3px!important;flex:1 0 44px!important;
   width:auto!important;min-width:44px!important;max-width:none!important;height:53px!important;padding:3px 1px!important;margin:0!important;
@@ -2063,6 +2063,34 @@ html:has(#appShell.bt-native) .btx-voom-sheet{
 html:has(#appShell.bt-native) .modal-box input,html:has(#appShell.bt-native) .modal-box textarea{
  background:var(--lg-field)!important;color:var(--lg-ink)!important;border:1px solid var(--lg-edge)!important;border-radius:14px!important;
  box-shadow:inset 0 1px 2px var(--lg-shadow)!important
+}
+
+/* v3.101.2 — reserve and anchor the native navigation independently of auto
+   grid sizing / legacy overlay state (including iPad embedded WebViews). */
+html body #appShell.bt-native{
+  position:relative!important;
+  grid-template-rows:minmax(0,1fr) calc(68px + env(safe-area-inset-bottom))!important;
+}
+html body #appShell.bt-native>nav#btXdock.bn-tabbar{
+  grid-area:auto!important;position:absolute!important;
+  inset:auto auto calc(8px + env(safe-area-inset-bottom)) 9px!important;
+  width:calc(var(--bn-left) - 18px)!important;
+  max-width:calc(var(--bn-left) - 18px)!important;
+  height:60px!important;min-height:60px!important;max-height:60px!important;
+  margin:0!important;transform:none!important;display:flex!important;
+  opacity:1!important;visibility:visible!important;pointer-events:auto!important;
+  z-index:12!important;
+}
+@media(max-width:767px){
+  html body #appShell.bt-native:not(.chat-open)>nav#btXdock.bn-tabbar{
+    width:calc(100% - 18px)!important;max-width:calc(100% - 18px)!important;
+  }
+  html body #appShell.bt-native.chat-open{
+    grid-template-rows:minmax(0,1fr)!important
+  }
+  html body #appShell.bt-native.chat-open>nav#btXdock.bn-tabbar{
+    display:none!important
+  }
 }
 </style>
 <script id="btNativeInteraction">/* UI-only: filter the conversations already rendered locally, never access an API. */
