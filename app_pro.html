@@ -11,16 +11,13 @@
 <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <script>try{var q=new URLSearchParams(location.search).get('theme');if(q==='dark'||q==='light')localStorage.setItem('bt_dark_mode',q==='dark'?'1':'0');if(localStorage.getItem('bt_dark_mode')===null)localStorage.setItem('bt_dark_mode','1');document.documentElement.setAttribute('data-bt-theme',localStorage.getItem('bt_dark_mode')==='1'?'dark':'light')}catch(e){}</script><link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin><link rel="preconnect" href="https://stickershop.line-scdn.net" crossorigin><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="https://api.iconify.design/ic:baseline-chat-bubble.svg?color=%231877f2"></head>
 <body>
-<div class="app-shell" id="appShell">
+<!-- BEGIN NATIVE APP LAYOUT -->
+<div class="app-shell bt-native" id="appShell" data-bt-native="3.101.0">
 
   <!-- ============ Left navigation rail ============ -->
   <aside class="nav-rail">
     <div class="brand"><i class="fa-solid fa-comment-dots"></i></div>
-    <nav>
-      <button class="nav-item active" data-view="chats"><i class="fa-solid fa-comment"></i>トーク</button>
-      <button class="nav-item" data-view="friends"><i class="fa-solid fa-user-group"></i>友だち</button>
-      <button class="nav-item" data-view="stickers"><i class="fa-solid fa-icons"></i>スタンプ</button>
-    </nav>
+    <nav aria-hidden="true"></nav>
     <img id="navAvatar" class="me-avatar" data-view="profile" title="マイページ" alt="自分のアイコン">
   </aside>
 
@@ -28,8 +25,11 @@
   <section class="list-panel" id="chatsView">
     <div class="panel-header">
       <h2>トーク</h2>
-      <button class="icon-btn" id="newChatBtn" title="新しいトーク"><i class="fa-solid fa-pen"></i></button>
+      <div class="bn-header-actions"><button type="button" class="icon-btn bn-icon" id="newChatBtn" title="新しいトーク" aria-label="新しいトーク"><svg class="bn-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v16M4 12h16"/></svg><i class="fa-solid fa-pen"></i></button></div>
     </div>
+    <label class="bn-search"><svg class="bn-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="10.8" cy="10.8" r="6.6"/><path d="m16 16 4.2 4.2"/></svg><input id="bnSearch" type="search" autocomplete="off" placeholder="トークを検索" aria-label="トークを検索"></label>
+    <div class="bn-list-caption">すべてのトーク</div>
+    <p id="bnNoMatches" hidden style="padding:12px 16px;color:var(--bn-secondary);font-size:13px">トークが見つかりません</p>
     <div class="scroll-list" id="chatList"></div>
   </section>
 
@@ -114,33 +114,36 @@
   <!-- ============ Main panel (right column) ============ -->
   <section class="main-panel" id="mainPanel">
     <div class="empty-state" id="emptyState">
-      <i class="fa-regular fa-comments"></i>
+      <svg class="bn-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20.5 11a8.5 8.5 0 0 1-8.7 8.2 9 9 0 0 1-3-.5L4 20l1.3-4.1A7.9 7.9 0 0 1 3.5 11a8.5 8.5 0 0 1 17 0Z"/></svg>
       <p>トークを選択してください</p>
     </div>
     <div class="chat-room" id="chatRoom" style="display:none;">
       <header class="chat-header">
-        <button class="round-btn back-btn" id="backToListBtn" style="display:none;"><i class="fa-solid fa-arrow-left"></i></button>
+        <button class="round-btn back-btn" id="backToListBtn" aria-label="トーク一覧へ戻る" style="display:none;"><svg class="bn-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m15 5-7 7 7 7"/></svg><i class="fa-solid fa-arrow-left"></i></button>
         <img id="chatHeaderAvatar" alt="">
         <div class="title" id="chatHeaderTitle"></div>
         <div class="actions">
-          <button id="voiceCallBtn" title="音声通話"><i class="fa-solid fa-phone"></i></button>
-          <button id="videoCallBtn" title="ビデオ通話"><i class="fa-solid fa-video"></i></button>
+          <button id="voiceCallBtn" title="音声通話"><svg class="bn-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 3.5 11 8l-2 2a14 14 0 0 0 5 5l2-2 4.5 3c1.5 1.3-1 5.4-3.8 4C10 18 6 14 4 7.3 2.6 4.5 6.7 2 8 3.5Z"/></svg><i class="fa-solid fa-phone"></i></button>
+          <button id="videoCallBtn" title="ビデオ通話"><svg class="bn-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 6-4v12l-6-4"/></svg><i class="fa-solid fa-video"></i></button>
         </div>
       </header>
       <div class="messages" id="messagesArea"></div>
       <div class="chat-input-bar">
-        <button class="round-btn" id="openStickerPickerBtn" title="スタンプ"><i class="fa-solid fa-icons"></i></button>
+        <button class="round-btn bn-sticker-input" id="openStickerPickerBtn" title="スタンプ"><svg class="bn-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M8 12v.2M16 12v.2M8.7 15.2c1.8 2 4.8 2 6.6 0"/></svg><i class="fa-solid fa-icons"></i></button>
         <div class="sticker-picker" id="stickerPicker"></div>
-        <button class="round-btn" id="attachMediaBtn" title="画像・動画を送る"><i class="fa-solid fa-image"></i></button>
+        <button class="round-btn" id="attachMediaBtn" title="画像・動画を送る"><svg class="bn-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.5" y="4" width="17" height="16" rx="2"/><circle cx="9" cy="9" r="1.6"/><path d="m4 17 5-5 4 4 3-3 4 4"/></svg><i class="fa-solid fa-image"></i></button>
         <input type="file" id="mediaFileInput" accept="image/*,video/*" style="display:none;">
-        <button class="round-btn" id="attachFileBtn" title="ファイルを送る"><i class="fa-solid fa-paperclip"></i></button>
+        <button class="round-btn" id="attachFileBtn" title="ファイルを送る"><svg class="bn-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 13.5 15.7 7a3 3 0 0 1 4 4.2l-8.3 8.2a5 5 0 1 1-7-7l8-8a2.8 2.8 0 0 1 4 4L8 17"/></svg><i class="fa-solid fa-paperclip"></i></button>
         <input type="file" id="genericFileInput" style="display:none;">
-        <textarea id="messageInput" rows="1" placeholder="メッセージを入力"></textarea>
-        <button class="round-btn send" id="sendMessageBtn" title="送信"><i class="fa-solid fa-paper-plane"></i></button>
+        <textarea id="messageInput" aria-label="メッセージを入力" rows="1" placeholder="メッセージを入力"></textarea>
+        <button class="round-btn send" id="sendMessageBtn" title="送信"><svg class="bn-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m3 4 18 8-18 8 3.3-8L3 4Zm3.3 8H21"/></svg><i class="fa-solid fa-paper-plane"></i></button>
       </div>
     </div>
   </section>
+<nav id="btXdock" class="bn-tabbar" aria-label="メインメニュー"><button type="button" class="nav-item active" data-view="chats" aria-label="トーク"><svg class="bn-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20.5 11a8.5 8.5 0 0 1-8.7 8.2 9 9 0 0 1-3-.5L4 20l1.3-4.1A7.9 7.9 0 0 1 3.5 11a8.5 8.5 0 0 1 17 0Z"/></svg><i class="fa-solid fa-comment"></i>トーク</button><button type="button" class="nav-item" data-view="friends" aria-label="友だち"><svg class="bn-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="9" cy="8" r="3.1"/><path d="M2.5 20v-2.3a6.5 6.5 0 0 1 13 0V20M16 5.3a3.1 3.1 0 0 1 0 5.5m2 3a5.7 5.7 0 0 1 3.5 5.2V20"/></svg><i class="fa-solid fa-user-group"></i>友だち</button><button type="button" class="nav-item" data-view="stickers" aria-label="スタンプ"><svg class="bn-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M8 12v.2M16 12v.2M8.7 15.2c1.8 2 4.8 2 6.6 0"/></svg><i class="fa-solid fa-icons"></i>スタンプ</button><button type="button" class="btx2-item" id="btx2-voom" aria-label="Voom"><svg class="bn-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.5" y="4" width="17" height="16" rx="3"/><path d="m10 8 6 4-6 4Z"/></svg><i class="fa-solid fa-clapperboard"></i></button><button type="button" class="btx2-item" id="btx2-settings" aria-label="設定"><svg class="bn-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 3h4l.6 2.4 2 .9 2.2-1.2 2.1 2.1-1.2 2.2.9 2L23 12l-.4 3-2.4.6-.9 2 1.2 2.2-2.1 2.1-2.2-1.2-2 .9L13.5 24" transform="translate(-1 -1) scale(.95)"/><circle cx="12" cy="12" r="4"/><path d="M8 4.5 5.5 6 4 9l.5 2.2-1 2.1L3 16l2.7 2 2.5-.5 2 1.3.7 2.2h2.5"/></svg><i class="fa-solid fa-gear"></i></button></nav>
 </div>
+
+<!-- END NATIVE APP LAYOUT -->
 
 <!-- Incoming call toast -->
 <div class="incoming-call-toast" id="incomingCallToast">
@@ -1732,5 +1735,175 @@ start();
 }catch(e){}
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();
-})();</script><script>(function(){function c(){var d=document.createElement('div');d.id='btBuild';d.textContent='BT 0926-O';d.style.cssText='position:fixed;right:6px;bottom:4px;z-index:2147482000;font-size:10px;color:rgba(160,180,205,.55);pointer-events:none';(document.body||document.documentElement).appendChild(d)}if(document.readyState!=='loading')c();else document.addEventListener('DOMContentLoaded',c)})();</script></body>
+})();</script><script>(function(){function c(){var d=document.createElement('div');d.id='btBuild';d.textContent='BT 0926-O';d.style.cssText='position:fixed;right:6px;bottom:4px;z-index:2147482000;font-size:10px;color:rgba(160,180,205,.55);pointer-events:none';(document.body||document.documentElement).appendChild(d)}if(document.readyState!=='loading')c();else document.addEventListener('DOMContentLoaded',c)})();</script><style id="btNativeStyle">/* BlueTalk native HTML layout — v3.101.0. Dark by default; blue accent.
+   All selectors are isolated to the actual app shell. No data or network code. */
+html{--bn-bg:#141414;--bn-chat:#191b1e;--bn-panel:#161616;--bn-raised:#242424;--bn-field:#2b2b2b;--bn-ink:#f4f4f5;--bn-secondary:#999ca3;--bn-line:#303236;--bn-selection:#242d3b;--bn-blue:#388bfa;--bn-me:#1967c9;--bn-other:#303238;--bn-glass:rgba(27,27,29,.94);--bn-left:clamp(286px,34vw,400px);--bn-tab:64px;color-scheme:dark}
+html[data-bt-theme="light"]{--bn-bg:#fff;--bn-chat:#dae5f3;--bn-panel:#fff;--bn-raised:#f9f9fa;--bn-field:#f1f2f4;--bn-ink:#181a1d;--bn-secondary:#777c86;--bn-line:#e3e5e8;--bn-selection:#e5eefb;--bn-blue:#176fdd;--bn-me:#176fdd;--bn-other:#fff;--bn-glass:rgba(255,255,255,.93);color-scheme:light}
+html:has(#appShell.bt-native),html:has(#appShell.bt-native) body{height:100%;width:100%;margin:0!important;overflow:hidden!important;overscroll-behavior:none;background:var(--bn-bg)!important;color:var(--bn-ink)!important;font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue","Hiragino Sans",Meiryo,sans-serif}
+html body #appShell.bt-native{
+  --bt-bg:var(--bn-bg);--bt-white:var(--bn-panel);--bt-text:var(--bn-ink);--bt-text-light:var(--bn-secondary);--bt-border:var(--bn-line);
+  display:grid!important;grid-template-columns:var(--bn-left) minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr) auto!important;
+  grid-template-areas:"list chat" "tabs chat"!important;
+  width:100%!important;max-width:100%!important;height:100vh!important;height:100dvh!important;min-height:0!important;
+  padding:0!important;gap:0!important;margin:0!important;border-radius:0!important;box-sizing:border-box;overflow:hidden!important;
+  background:var(--bn-bg)!important;color:var(--bn-ink)!important;
+}
+html body #appShell.bt-native > .nav-rail {display:none!important}
+html body #appShell.bt-native > .list-panel{
+  grid-area:list!important;position:relative!important;inset:auto!important;z-index:auto!important;
+  width:100%!important;max-width:none!important;height:100%!important;min-width:0!important;min-height:0!important;
+  flex-direction:column!important;overflow:hidden!important;margin:0!important;padding:0!important;
+  border:0!important;border-right:1px solid var(--bn-line)!important;border-radius:0!important;
+  background:var(--bn-panel)!important;color:var(--bn-ink)!important;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+}
+html body #appShell.bt-native > .list-panel:not([style*="display: none"]):not([style*="display:none"]){display:flex!important}
+html body #appShell.bt-native > .list-panel[style*="display: none"],html body #appShell.bt-native > .list-panel[style*="display:none"]{display:none!important}
+html body #appShell.bt-native > #mainPanel{
+  grid-area:chat!important;display:flex!important;position:relative!important;inset:auto!important;
+  width:100%!important;max-width:none!important;min-width:0!important;min-height:0!important;height:100%!important;
+  padding:0!important;margin:0!important;border:0!important;border-radius:0!important;background:var(--bn-chat)!important;
+  overflow:hidden!important;box-shadow:none!important;flex-direction:column!important
+}
+html body #appShell.bt-native .panel-header{height:65px;min-height:65px;flex:0 0 auto!important;padding:12px 16px 6px!important;margin:0!important;display:flex!important;justify-content:space-between!important;align-items:center!important;background:var(--bn-panel)!important;border:0!important;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+html body #appShell.bt-native .panel-header h2{font-size:23px!important;font-weight:750!important;line-height:1.25;letter-spacing:-.025em;margin:0!important;color:var(--bn-ink)!important}
+html body #appShell.bt-native .bn-header-actions{display:flex;align-items:center;gap:4px}
+html body #appShell.bt-native button.bn-icon,html body #appShell.bt-native .panel-header .icon-btn,html body #appShell.bt-native #btProfBtn{
+  display:inline-flex!important;justify-content:center!important;align-items:center!important;
+  width:42px!important;height:42px!important;min-width:42px!important;min-height:42px!important;padding:0!important;margin:0!important;
+  border:0!important;background:transparent!important;color:var(--bn-ink)!important;
+  border-radius:10px!important;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;flex:0 0 auto!important
+}
+html body #appShell.bt-native button:active{opacity:.65;transform:none!important}
+html body #appShell.bt-native button:focus-visible,html body #appShell.bt-native input:focus-visible,html body #appShell.bt-native textarea:focus-visible{outline:2px solid var(--bn-blue)!important;outline-offset:-1px}
+html body #appShell.bt-native svg.bn-symbol{display:block;flex:none;width:23px;height:23px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+html body #appShell.bt-native svg.bn-symbol+i{display:none!important}
+html body #appShell.bt-native .bn-search{height:38px;flex:0 0 auto;margin:3px 14px 9px;display:flex;align-items:center;gap:9px;padding:0 12px;background:var(--bn-field);color:var(--bn-secondary);border-radius:8px}
+html body #appShell.bt-native .bn-search svg{width:18px;height:18px}
+html body #appShell.bt-native .bn-search input{flex:1;min-width:0;width:100%;height:100%;background:transparent!important;border:0!important;box-shadow:none!important;border-radius:0!important;padding:0!important;outline:none!important;color:var(--bn-ink)!important;font-size:15px!important}
+html body #appShell.bt-native .bn-search input::placeholder{color:var(--bn-secondary)!important}
+html body #appShell.bt-native .bn-list-caption{height:30px;padding:0 17px;display:flex;align-items:center;gap:4px;color:var(--bn-secondary);font-size:12px;font-weight:600;flex-shrink:0}
+html body #appShell.bt-native .scroll-list {min-height:0!important;overflow-y:auto!important;overscroll-behavior:contain;padding:0 0 5px!important;scrollbar-width:thin;flex:1 1 auto!important}
+html body #appShell.bt-native #chatList {padding:0!important;min-height:0!important}
+html body #appShell.bt-native .chat-row,html body #appShell.bt-native .friend-row{position:relative!important;display:flex!important;align-items:center!important;gap:12px!important;margin:0!important;padding:10px 15px!important;min-height:71px;border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;color:var(--bn-ink)!important;cursor:pointer}
+html body #appShell.bt-native .chat-row.bn-filtered{display:none!important}
+html body #appShell.bt-native .chat-row.active{background:var(--bn-selection)!important}
+html body #appShell.bt-native .chat-row:hover,html body #appShell.bt-native .friend-row:hover{background:var(--bn-raised)!important}
+html body #appShell.bt-native .chat-row img,html body #appShell.bt-native .friend-row img{width:49px!important;height:49px!important;object-fit:cover;border-radius:50%!important;flex:none;background:var(--bn-field)}
+html body #appShell.bt-native .chat-row .info,html body #appShell.bt-native .friend-row .info{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+html body #appShell.bt-native .chat-row .top{display:flex;justify-content:space-between;gap:8px;align-items:center;min-width:0}
+html body #appShell.bt-native .chat-row .name,html body #appShell.bt-native .friend-row .name{color:var(--bn-ink)!important;font-weight:650!important;font-size:15px!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+html body #appShell.bt-native .chat-row .time,html body #appShell.bt-native .chat-row .preview,html body #appShell.bt-native .friend-row .status{color:var(--bn-secondary)!important;font-size:12px!important;line-height:1.4}
+html body #appShell.bt-native .chat-row .time{flex-shrink:0;font-size:11px!important}
+html body #appShell.bt-native .chat-row .preview{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px!important}
+html body #appShell.bt-native #btXdock {
+  grid-area:tabs!important;position:relative!important;inset:auto!important;transform:none!important;z-index:5!important;
+  width:100%!important;max-width:100%!important;height:auto!important;min-height:var(--bn-tab);box-sizing:border-box!important;
+  display:flex!important;flex-direction:row!important;justify-content:space-evenly!important;align-items:center!important;gap:0!important;overflow-x:auto!important;
+  padding:4px 4px calc(4px + env(safe-area-inset-bottom))!important;margin:0!important;border-radius:0!important;
+  border:0!important;border-top:1px solid var(--bn-line)!important;border-right:1px solid var(--bn-line)!important;
+  background:var(--bn-glass)!important;color:var(--bn-secondary)!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.035)!important;backdrop-filter:blur(18px) saturate(150%)!important;-webkit-backdrop-filter:blur(18px) saturate(150%)!important;
+  scrollbar-width:none
+}
+html[data-bt-x-hide="1"] body #appShell.bt-native>#btXdock{display:none!important}
+html body #appShell.bt-native #btXdock>*{
+  position:static!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;gap:3px!important;flex:1 0 44px!important;
+  width:auto!important;min-width:44px!important;max-width:none!important;height:53px!important;padding:3px 1px!important;margin:0!important;
+  border:0!important;border-radius:0!important;background:transparent!important;color:var(--bn-secondary)!important;
+  font-size:0!important;line-height:1!important;letter-spacing:0!important;box-shadow:none!important;outline:none!important;transform:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important
+}
+html body #appShell.bt-native #btXdock>* i,html body #appShell.bt-native #btXdock>* svg{font-size:22px!important;width:24px!important;height:24px!important;color:currentColor!important}
+html body #appShell.bt-native #btXdock>*::after{display:block!important;font-size:10px!important;font-weight:600!important;color:currentColor!important;line-height:1.2!important;content:attr(aria-label)}
+html body #appShell.bt-native #btXdock>[data-view="friends"]::after,html body #appShell.bt-native #btXdock>#btx2-friends::after{content:"友だち"}
+html body #appShell.bt-native #btXdock>[data-view="chats"]::after,html body #appShell.bt-native #btXdock>#btx2-chats::after{content:"トーク"}
+html body #appShell.bt-native #btXdock>[data-view="stickers"]::after,html body #appShell.bt-native #btXdock>#btx2-stickers::after{content:"スタンプ"}
+html body #appShell.bt-native #btXdock>#btx2-voom::after,html body #appShell.bt-native #btXdock>#btx-nav-voom::after{content:"Voom"}
+html body #appShell.bt-native #btXdock>#btx2-settings::after{content:"設定"}
+html body #appShell.bt-native #btXdock>#btx-nav-admin::after{content:"管理"}
+html body #appShell.bt-native #btXdock>.active,html body #appShell.bt-native #btXdock>.on{color:var(--bn-blue)!important;background:transparent!important;border:0!important;box-shadow:none!important}
+html body #appShell.bt-native #chatRoom{width:100%!important;max-width:100%!important;height:100%!important;min-height:0!important;flex-direction:column!important;padding:0!important;margin:0!important;background:var(--bn-chat)!important;border-radius:0!important}
+html body #appShell.bt-native #emptyState{flex:1;align-items:center;justify-content:center;gap:12px;color:var(--bn-secondary)!important;font-size:14px}
+html body #appShell.bt-native #emptyState svg{width:48px;height:48px;stroke-width:1.4;opacity:.65}
+html body #appShell.bt-native .chat-header{display:flex!important;align-items:center!important;gap:9px!important;min-height:61px!important;height:61px!important;flex:0 0 auto!important;padding:6px 14px!important;margin:0!important;background:var(--bn-glass)!important;border:0!important;border-bottom:1px solid var(--bn-line)!important;border-radius:0!important;box-shadow:none!important;color:var(--bn-ink)!important;backdrop-filter:blur(16px)!important;-webkit-backdrop-filter:blur(16px)!important}
+html body #appShell.bt-native .chat-header img{width:32px!important;height:32px!important;border-radius:50%!important;object-fit:cover}
+html body #appShell.bt-native .chat-header .title{font-size:17px!important;font-weight:700!important;line-height:1.2;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bn-ink)!important}
+html body #appShell.bt-native .chat-header .actions{display:flex!important;align-items:center!important;gap:2px!important;flex:0 0 auto!important}
+html body #appShell.bt-native .chat-header .actions button,html body #appShell.bt-native .chat-header .back-btn{
+  display:flex!important;align-items:center!important;justify-content:center!important;min-width:38px!important;width:38px!important;height:42px!important;padding:0!important;margin:0!important;color:var(--bn-ink)!important;
+  border:0!important;border-radius:8px!important;background:transparent!important;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;flex:0 0 auto
+}
+html body #appShell.bt-native #backToListBtn{display:none!important}
+html body #appShell.bt-native #messagesArea{min-height:0!important;flex:1 1 auto!important;overflow:auto!important;overscroll-behavior-y:contain;gap:8px!important;padding:16px 18px!important;margin:0!important;background:var(--bn-chat)!important}
+html body #appShell.bt-native .msg-row{max-width:min(85%,560px)!important;gap:5px!important;margin:2px 0!important}
+html body #appShell.bt-native .msg-row.me{align-self:flex-end}
+html body #appShell.bt-native .msg-bubble{max-width:100%!important;background:var(--bn-other)!important;color:var(--bn-ink)!important;padding:10px 12px!important;font-size:15px!important;line-height:1.5!important;border:0!important;border-radius:17px 17px 17px 5px!important;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;word-break:break-word}
+html body #appShell.bt-native .msg-row.me .msg-bubble{background:var(--bn-me)!important;color:#fff!important;border-radius:17px 17px 5px 17px!important}
+html body #appShell.bt-native .msg-meta,html body #appShell.bt-native .msg-time{color:var(--bn-secondary)!important;font-size:10px!important}
+html body #appShell.bt-native .chat-input-bar{
+  display:flex!important;align-items:center!important;gap:6px!important;position:relative!important;flex:0 0 auto!important;min-height:61px!important;
+  margin:0!important;padding:8px 10px calc(8px + env(safe-area-inset-bottom))!important;
+  color:var(--bn-ink)!important;background:var(--bn-glass)!important;border:0!important;border-top:1px solid var(--bn-line)!important;border-radius:0!important;box-shadow:none!important;backdrop-filter:blur(16px)!important;-webkit-backdrop-filter:blur(16px)!important
+}
+html body #appShell.bt-native .chat-input-bar textarea{flex:1 1 0!important;min-width:0!important;min-height:42px!important;max-height:120px!important;resize:none;background:var(--bn-field)!important;color:var(--bn-ink)!important;border:0!important;box-shadow:none!important;border-radius:21px!important;padding:10px 14px!important;font-size:16px!important;line-height:1.3!important}
+html body #appShell.bt-native .chat-input-bar textarea::placeholder{color:var(--bn-secondary)!important}
+html body #appShell.bt-native .chat-input-bar .round-btn{display:inline-flex!important;align-items:center!important;justify-content:center!important;flex:0 0 38px!important;width:38px!important;min-width:38px!important;height:42px!important;min-height:42px!important;padding:0!important;margin:0!important;
+  background:transparent!important;color:var(--bn-ink)!important;border:0!important;border-radius:8px!important;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+html body #appShell.bt-native .chat-input-bar .round-btn.send{color:var(--bn-blue)!important}
+html body #appShell.bt-native .chat-input-bar .round-btn.send:disabled{opacity:.4!important}
+html body #appShell.bt-native .bn-sticker-input svg{width:22px;height:22px}
+html body #appShell.bt-native #stickerPicker{max-width:calc(100% - 20px)!important;max-height:45dvh!important;bottom:calc(56px + env(safe-area-inset-bottom))!important;z-index:90!important}
+html body #appShell.bt-native #profileView,html body #appShell.bt-native #stickersView{overflow-y:auto!important;padding:16px!important}
+html body #appShell.bt-native #profileView .profile-card{max-width:none!important;width:100%!important;margin:8px 0!important;background:var(--bn-raised)!important;color:var(--bn-ink)!important}
+html body #appShell.bt-native #btx-keep-btn{flex:0 0 auto!important;background:transparent!important;color:var(--bn-blue)!important;border:0!important;border-radius:0!important;box-shadow:none!important;margin:0!important;padding:8px 16px!important;text-align:left!important}
+html body:has(#appShell.bt-native):not(:has(#btxSetOv)) #btBackBtn {display:none!important}
+@media (max-width:767px){
+ html body #appShell.bt-native{grid-template-columns:minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr) auto!important;grid-template-areas:"list" "tabs"!important}
+ html body #appShell.bt-native>.list-panel,html body #appShell.bt-native>#btXdock{border-right:0!important}
+ html body #appShell.bt-native>#mainPanel{display:none!important;grid-area:1 / 1 / 3 / 2!important}
+ html body #appShell.bt-native.chat-open{grid-template-rows:minmax(0,1fr)!important;grid-template-areas:"chat"!important}
+ html body #appShell.bt-native.chat-open>.list-panel:not([style*="display: none"]):not([style*="display:none"]),html body #appShell.bt-native.chat-open>#btXdock{display:none!important}
+ html body #appShell.bt-native.chat-open>#mainPanel{display:flex!important;grid-area:chat!important}
+ html body #appShell.bt-native #backToListBtn{display:flex!important}
+ html body #appShell.bt-native .chat-header{height:calc(53px + env(safe-area-inset-top))!important;min-height:calc(53px + env(safe-area-inset-top))!important;padding:calc(4px + env(safe-area-inset-top)) 6px 4px!important;gap:5px!important}
+ html body #appShell.bt-native .chat-header .actions button{width:32px!important;min-width:32px!important}
+ html body #appShell.bt-native .chat-header img{display:none!important}
+ html body #appShell.bt-native .panel-header{height:calc(65px + env(safe-area-inset-top));min-height:calc(65px + env(safe-area-inset-top));padding-top:calc(12px + env(safe-area-inset-top))!important}
+ html body #appShell.bt-native .chat-input-bar{gap:4px!important;padding:7px 6px calc(7px + env(safe-area-inset-bottom))!important}
+ html body #appShell.bt-native .chat-input-bar .round-btn{width:34px!important;min-width:34px!important;flex-basis:34px!important}
+ html body #appShell.bt-native #messagesArea{padding:12px 10px!important}
+}
+@media(max-width:360px){html body #appShell.bt-native .chat-input-bar .round-btn{width:30px!important;min-width:30px!important;flex-basis:30px!important}}
+@media(prefers-reduced-transparency:reduce){html body #appShell.bt-native #btXdock,html body #appShell.bt-native .chat-header,html body #appShell.bt-native .chat-input-bar{background:var(--bn-panel)!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}}
+
+html body #appShell.bt-native #chatsView>.panel-header{order:0}
+html body #appShell.bt-native #chatsView>.bn-search{order:1}
+html body #appShell.bt-native #chatsView>.bn-list-caption{order:2}
+html body #appShell.bt-native #chatsView>#btx-keep-btn{order:3}
+html body #appShell.bt-native #chatsView>#bnNoMatches{order:4}
+html body #appShell.bt-native #chatsView>#chatList{order:5}
+</style>
+<script id="btNativeInteraction">/* UI-only: filter the conversations already rendered locally, never access an API. */
+(function(){
+  var root=document.getElementById('appShell');
+  if(!root||!root.classList.contains('bt-native'))return;
+  var field=document.getElementById('bnSearch'),list=document.getElementById('chatList');
+  if(!field||!list)return;
+  var empty=document.getElementById('bnNoMatches');
+  function filter(){
+    var query=field.value.trim().toLocaleLowerCase(),shown=0;
+    list.querySelectorAll('.chat-row').forEach(function(row){
+      var name=row.querySelector('.name');
+      var match=!query||!!name&&name.textContent.toLocaleLowerCase().indexOf(query)>=0;
+      row.classList.toggle('bn-filtered',!match);
+      if(match)shown++;
+    });
+    if(empty)empty.hidden=!query||shown>0;
+  }
+  field.addEventListener('input',filter);
+  var observer=new MutationObserver(filter);
+  observer.observe(list,{childList:true,subtree:true,characterData:true});
+  filter();
+})();
+</script>
+</body>
 </html>
