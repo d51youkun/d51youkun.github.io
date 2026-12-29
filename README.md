@@ -5,7 +5,7 @@
 BlueTalk は、Web ブラウザーで利用できる日本語のチャットサービスです。
 2026年6月29日、BlueChat として公開を開始しました。
 
-[![Current version](https://img.shields.io/badge/version-3.101.0-1677e8)](https://bluetalk.by-youhei.workers.dev/)
+[![Current version](https://img.shields.io/badge/version-3.101.1-1677e8)](https://bluetalk.by-youhei.workers.dev/)
 [![Deploy BlueTalk](https://github.com/d51youkun/d51youkun.github.io/actions/workflows/deploy-bluetalk.yml/badge.svg)](https://github.com/d51youkun/d51youkun.github.io/actions/workflows/deploy-bluetalk.yml)
 
 ## 利用する
@@ -13,11 +13,12 @@ BlueTalk は、Web ブラウザーで利用できる日本語のチャットサ�
 - **[BlueTalk 本体](https://bluetalk.by-youhei.workers.dev/)** — 現在のサービス
 - [BlueTalk ミラー](https://bluetalk.pages.dev/) — Cloudflare Pages
 
-### v3.101.0 — UI リニューアル
+### v3.101.1 — 全画面 Liquid Glass
 
 - iPad：左にトーク一覧とタブ、右に会話を同時表示する2ペイン。
 - スマートフォン：トーク一覧から会話画面へ遷移。トーク中は下部ナビゲーションを隠し、入力欄を画面下部に固定。
 - ダークテーマをデフォルトとし、アクセントカラーは青。ライトテーマの設定も維持。
+- トーク一覧、会話、入力欄、タブ、設定、ポップアップの素材感をLiquid Glassで統一。
 - トーク名の検索、読みやすい会話、既存機能を生かしたナビゲーション。
 - アカウント情報、ログイン状態、メッセージ、友だち、投稿、メディアの保存形式およびバックエンド処理は今回の UI 更新で変更しません。
 
@@ -49,7 +50,8 @@ BlueTalk は、Web ブラウザーで利用できる日本語のチャットサ�
 | 2026/12/15〜16 | KV上限に伴う書き込みの負荷を減らし、D1対応とメディア保存を拡張。Voom表示、パスワード・顔ログイン、セッション保持の問題を修正。 |
 | 2026/12/18 | [v3.99.36](https://github.com/d51youkun/d51youkun.github.io/commit/67b122b) — トーク画面が開かない問題を修正。 |
 | 2026/12/29 | [v3.100.0](https://github.com/d51youkun/d51youkun.github.io/commit/c4cf79e) — iPad版2カラムとガラス調UIを導入。 |
-| 2026/12/29 | **v3.101.0** — BlueTalkの名称に統一。iPad・スマートフォンの画面HTMLを再構築し、青基調のダークUIに改良。 |
+| 2026/12/29 | v3.101.0 — BlueTalkの名称に統一。iPad・スマートフォンの画面HTMLを再構築し、青基調のダークUIに改良。 |
+| 2026/12/29 | **v3.101.1** — 画面全体にLiquid Glassの統一感を追加。 |
 
 詳しい開発履歴は [GitHub コミット一覧](https://github.com/d51youkun/d51youkun.github.io/commits/main/) を参照してください。
 

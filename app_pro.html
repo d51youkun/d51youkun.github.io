@@ -12,7 +12,7 @@
 <script>try{var q=new URLSearchParams(location.search).get('theme');if(q==='dark'||q==='light')localStorage.setItem('bt_dark_mode',q==='dark'?'1':'0');if(localStorage.getItem('bt_dark_mode')===null)localStorage.setItem('bt_dark_mode','1');document.documentElement.setAttribute('data-bt-theme',localStorage.getItem('bt_dark_mode')==='1'?'dark':'light')}catch(e){}</script><link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin><link rel="preconnect" href="https://stickershop.line-scdn.net" crossorigin><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="https://api.iconify.design/ic:baseline-chat-bubble.svg?color=%231877f2"></head>
 <body>
 <!-- BEGIN NATIVE APP LAYOUT -->
-<div class="app-shell bt-native" id="appShell" data-bt-native="3.101.0">
+<div class="app-shell bt-native" id="appShell" data-bt-native="3.101.1">
 
   <!-- ============ Left navigation rail ============ -->
   <aside class="nav-rail">
@@ -1881,6 +1881,189 @@ html body #appShell.bt-native #chatsView>.bn-list-caption{order:2}
 html body #appShell.bt-native #chatsView>#btx-keep-btn{order:3}
 html body #appShell.bt-native #chatsView>#bnNoMatches{order:4}
 html body #appShell.bt-native #chatsView>#chatList{order:5}
+
+/* v3.101.1 — a continuous Liquid Glass material system, not just a header.
+   The underlying split/single-pane layout and feature DOM remain unchanged. */
+html {
+  --lg-wall:radial-gradient(ellipse at 9% 7%,rgba(50,113,224,.54) 0%,transparent 43%),radial-gradient(ellipse at 92% 88%,rgba(24,125,180,.47) 0%,transparent 49%),radial-gradient(ellipse at 68% 3%,rgba(75,80,183,.28) 0%,transparent 42%),linear-gradient(145deg,#08111f 0%,#101c30 51%,#0c1829 100%);
+  --lg-base:rgba(15,25,43,.47);--lg-deep:rgba(10,18,33,.36);
+  --lg-surface:rgba(30,46,69,.56);--lg-mid:rgba(35,55,81,.58);
+  --lg-active:rgba(57,126,225,.31);--lg-edge:rgba(170,209,255,.23);
+  --lg-edge-soft:rgba(170,209,255,.13);--lg-highlight:rgba(232,245,255,.33);
+  --lg-glint:rgba(244,250,255,.12);--lg-shadow:rgba(0,4,15,.34);
+  --lg-muted:#b4c4d9;--lg-ink:#f4f8ff;--lg-blue:#79b5ff;
+  --lg-field:rgba(15,27,45,.51);--lg-me:rgba(37,112,219,.72);
+  --lg-radius:20px;--lg-blur:blur(26px) saturate(155%);
+}
+html[data-bt-theme="light"] {
+  --lg-wall:radial-gradient(ellipse at 10% 5%,rgba(114,176,255,.58),transparent 49%),radial-gradient(ellipse at 90% 90%,rgba(104,193,227,.52),transparent 49%),linear-gradient(145deg,#e8f1ff,#d7e6f8 60%,#eff5fc);
+  --lg-base:rgba(243,249,255,.52);--lg-deep:rgba(232,242,255,.31);
+  --lg-surface:rgba(250,253,255,.68);--lg-mid:rgba(247,251,255,.62);
+  --lg-active:rgba(61,136,242,.19);--lg-edge:rgba(255,255,255,.88);
+  --lg-edge-soft:rgba(68,111,165,.16);--lg-highlight:rgba(255,255,255,.98);
+  --lg-glint:rgba(255,255,255,.57);--lg-shadow:rgba(46,79,134,.16);
+  --lg-muted:#526a87;--lg-ink:#132841;--lg-blue:#1468cf;
+  --lg-field:rgba(246,251,255,.65);--lg-me:rgba(27,110,220,.83)
+}
+/* One shared backdrop is visible through every material layer. The same
+   palette is used by lists, chat, controls, and native/popover dialogs. */
+html:has(#appShell.bt-native),html:has(#appShell.bt-native) body{background:var(--lg-wall)!important;color:var(--lg-ink)!important}
+html body #appShell.bt-native{
+ --bn-ink:var(--lg-ink);--bn-secondary:var(--lg-muted);--bn-blue:var(--lg-blue);
+ --bn-line:var(--lg-edge-soft);--bn-panel:var(--lg-base);--bn-chat:var(--lg-deep);--bn-glass:var(--lg-surface);
+ --bt-bg:var(--lg-deep);--bt-white:var(--lg-surface);--bt-text:var(--lg-ink);--bt-text-light:var(--lg-muted);--bt-border:var(--lg-edge-soft);
+ background:var(--lg-wall)!important;color:var(--lg-ink)!important
+}
+/* Glass panes are restrained and full-height in the existing LINE structure. */
+html body #appShell.bt-native>.list-panel{
+ background:linear-gradient(155deg,var(--lg-glint),transparent 34%),var(--lg-base)!important;
+ border-right:1px solid var(--lg-edge-soft)!important;
+ box-shadow:inset 0 1px 0 var(--lg-highlight),inset -1px 0 0 var(--lg-edge-soft)!important;
+ -webkit-backdrop-filter:blur(14px) saturate(140%)!important;backdrop-filter:blur(14px) saturate(140%)!important
+}
+html body #appShell.bt-native>#mainPanel{
+ background:var(--lg-deep)!important;box-shadow:inset 1px 0 0 var(--lg-glint)!important
+}
+html body #appShell.bt-native #chatRoom,html body #appShell.bt-native #messagesArea{background:transparent!important}
+html body #appShell.bt-native .panel-header{
+ background:transparent!important;color:var(--lg-ink)!important;box-shadow:none!important;border:0!important
+}
+/* Refined glass tiles, with readable content and an intentional selected state.
+   No per-row blur: the list's backing surface already supplies the blur. */
+html body #appShell.bt-native .chat-row,html body #appShell.bt-native .friend-row{
+ margin:3px 9px!important;padding:9px 12px!important;min-height:71px;
+ border-radius:17px!important;border:1px solid var(--lg-edge-soft)!important;
+ background:linear-gradient(150deg,var(--lg-glint),transparent 55%),var(--lg-base)!important;
+ box-shadow:inset 0 1px 0 var(--lg-glint)!important;
+}
+html body #appShell.bt-native .chat-row:hover,html body #appShell.bt-native .friend-row:hover{
+ background:linear-gradient(155deg,var(--lg-glint),transparent 40%),var(--lg-mid)!important;border-color:var(--lg-edge)!important
+}
+html body #appShell.bt-native .chat-row.active,html body #appShell.bt-native .chat-row.active:hover{
+ background:linear-gradient(145deg,var(--lg-glint),transparent 50%),var(--lg-active)!important;
+ border-color:var(--lg-highlight)!important;box-shadow:inset 0 1px 1px var(--lg-highlight),0 4px 10px var(--lg-shadow)!important
+}
+html body #appShell.bt-native .chat-row img,html body #appShell.bt-native .friend-row img{
+ border:1px solid var(--lg-edge)!important;box-shadow:0 2px 8px var(--lg-shadow)!important
+}
+html body #appShell.bt-native .bn-search,html body #appShell.bt-native .search-box{
+ background:linear-gradient(165deg,var(--lg-glint),transparent 45%),var(--lg-field)!important;
+ border:1px solid var(--lg-edge)!important;border-radius:15px!important;
+ box-shadow:inset 0 1px 1px var(--lg-highlight),0 3px 10px var(--lg-shadow)!important
+}
+html body #appShell.bt-native .search-box input{
+ background:transparent!important;color:var(--lg-ink)!important;border:0!important;box-shadow:none!important
+}
+/* Main navigation, toolbar and input are suspended glass on top of the material. */
+html body #appShell.bt-native>#btXdock {
+ background:linear-gradient(160deg,var(--lg-glint),transparent 50%),var(--lg-surface)!important;
+ border:1px solid var(--lg-edge)!important;border-radius:30px!important;
+ margin:0 9px calc(8px + env(safe-area-inset-bottom))!important;
+ width:calc(100% - 18px)!important;max-width:calc(100% - 18px)!important;
+ padding:4px!important;min-height:59px!important;
+ box-shadow:inset 0 1px 1px var(--lg-highlight),0 8px 24px var(--lg-shadow)!important;
+ -webkit-backdrop-filter:var(--lg-blur)!important;backdrop-filter:var(--lg-blur)!important
+}
+html body #appShell.bt-native #btXdock>*{border-radius:24px!important;height:50px!important}
+html body #appShell.bt-native #btXdock>.active,html body #appShell.bt-native #btXdock>.on{
+ background:linear-gradient(160deg,var(--lg-glint),transparent 55%),var(--lg-active)!important;
+ border:1px solid var(--lg-edge)!important;color:var(--lg-blue)!important;
+ box-shadow:inset 0 1px 1px var(--lg-highlight)!important
+}
+html body #appShell.bt-native .chat-header,html body #appShell.bt-native .chat-input-bar{
+ background:linear-gradient(155deg,var(--lg-glint),transparent 44%),var(--lg-surface)!important;
+ margin:8px 10px 0!important;border:1px solid var(--lg-edge)!important;border-radius:23px!important;
+ box-shadow:inset 0 1px 1px var(--lg-highlight),0 6px 22px var(--lg-shadow)!important;
+ -webkit-backdrop-filter:var(--lg-blur)!important;backdrop-filter:var(--lg-blur)!important;
+}
+html body #appShell.bt-native .chat-input-bar{
+ margin:0 10px calc(8px + env(safe-area-inset-bottom))!important;padding:7px 9px!important;
+ min-height:59px!important
+}
+html body #appShell.bt-native .chat-input-bar textarea{
+ background:linear-gradient(165deg,var(--lg-glint),transparent 48%),var(--lg-field)!important;border:1px solid var(--lg-edge-soft)!important;
+ box-shadow:inset 0 1px 2px var(--lg-shadow)!important;border-radius:20px!important;color:var(--lg-ink)!important
+}
+html body #appShell.bt-native .panel-header .icon-btn,html body #appShell.bt-native #btProfBtn,html body #appShell.bt-native .chat-header .actions button,html body #appShell.bt-native .chat-header .back-btn,html body #appShell.bt-native .chat-input-bar .round-btn{
+ background:linear-gradient(155deg,var(--lg-glint),transparent 48%),var(--lg-mid)!important;
+ border:1px solid var(--lg-edge-soft)!important;border-radius:50%!important;
+ box-shadow:inset 0 1px 0 var(--lg-highlight)!important;color:var(--lg-ink)!important
+}
+html body #appShell.bt-native .chat-input-bar .round-btn.send{
+ color:#fff!important;background:linear-gradient(160deg,#77b9ff,#216cda 42%,#1453b8)!important;border-color:var(--lg-highlight)!important;box-shadow:inset 0 1px 1px #ffffff80,0 4px 10px var(--lg-shadow)!important
+}
+/* Message bubbles are translucent, with a rim and highlights rather than
+   costly independent backdrop filters on dozens of scrolling messages. */
+html body #appShell.bt-native .msg-bubble{
+ background:linear-gradient(150deg,var(--lg-glint),transparent 48%),var(--lg-surface)!important;
+ color:var(--lg-ink)!important;border:1px solid var(--lg-edge)!important;
+ box-shadow:inset 0 1px 1px var(--lg-highlight),0 3px 11px var(--lg-shadow)!important
+}
+html body #appShell.bt-native .msg-row.me .msg-bubble{
+ background:linear-gradient(150deg,rgba(182,222,255,.25),transparent 58%),var(--lg-me)!important;
+ color:#fff!important;border:1px solid rgba(189,222,255,.32)!important
+}
+html body #appShell.bt-native .msg-file,html body #appShell.bt-native .msg-call-log,html body #appShell.bt-native .msg-media,html body #appShell.bt-native .profile-card,html body #appShell.bt-native .add-sticker-card,html body #appShell.bt-native .sticker-card,html body #appShell.bt-native #stickerPicker,html body #appShell.bt-native .sticker-item{
+ background:linear-gradient(155deg,var(--lg-glint),transparent 42%),var(--lg-surface)!important;
+ color:var(--lg-ink)!important;border:1px solid var(--lg-edge)!important;border-radius:18px!important;
+ box-shadow:inset 0 1px 1px var(--lg-highlight),0 6px 20px var(--lg-shadow)!important
+}
+html body #appShell.bt-native .profile-card input,html body #appShell.bt-native .add-sticker-card input,html body #appShell.bt-native .profile-card textarea{
+ background:var(--lg-field)!important;color:var(--lg-ink)!important;border:1px solid var(--lg-edge)!important;border-radius:13px!important
+}
+html body #appShell.bt-native .btn-secondary,html body #appShell.bt-native .mini-btn{
+ background:linear-gradient(155deg,var(--lg-glint),transparent 45%),var(--lg-mid)!important;color:var(--lg-ink)!important;border:1px solid var(--lg-edge)!important;border-radius:14px!important;
+ box-shadow:inset 0 1px 0 var(--lg-highlight)!important
+}
+html body #appShell.bt-native .btn-primary{
+ background:linear-gradient(155deg,#79b8ff,#2479e8 53%,#165bbf)!important;color:#fff!important;border:1px solid rgba(255,255,255,.3)!important;border-radius:14px!important;
+ box-shadow:inset 0 1px 1px #ffffff70,0 4px 14px var(--lg-shadow)!important
+}
+/* Dialogs, settings and other views live outside appShell in the existing
+   application. Keep their placement, z-order and event handlers untouched. */
+html:has(#appShell.bt-native) .modal-box,html:has(#appShell.bt-native) .btx-modal,html:has(#appShell.bt-native) .btx-confirm-box,html:has(#appShell.bt-native) .btx-unsend-box,html:has(#appShell.bt-native) .btx-sheet-inner,html:has(#appShell.bt-native) .btx-csheet-inner,html:has(#appShell.bt-native) .btx-cmt-inner,html:has(#appShell.bt-native) .incoming-call-toast,html:has(#appShell.bt-native) .call-controls,html:has(#appShell.bt-native) #btxSetOv .btx-set-card,html:has(#appShell.bt-native) #btxSetOv .btx-set-row,html:has(#appShell.bt-native) .bt-look-card{
+ background:linear-gradient(155deg,var(--lg-glint),transparent 45%),var(--lg-surface)!important;color:var(--lg-ink)!important;
+ border:1px solid var(--lg-edge)!important;border-radius:24px!important;
+ box-shadow:inset 0 1px 1px var(--lg-highlight),0 12px 40px var(--lg-shadow)!important;
+ -webkit-backdrop-filter:var(--lg-blur)!important;backdrop-filter:var(--lg-blur)!important
+}
+html:has(#appShell.bt-native) .modal-backdrop.show{background:rgba(4,10,23,.48)!important;-webkit-backdrop-filter:blur(9px)!important;backdrop-filter:blur(9px)!important}
+html:has(#appShell.bt-native) #btxSetOv{background:var(--lg-wall)!important;color:var(--lg-ink)!important}
+html:has(#appShell.bt-native) #btxSetOv h3,html:has(#appShell.bt-native) #btxSetOv .btx-set-t{color:var(--lg-ink)!important}
+html:has(#appShell.bt-native) #btxSetOv .btx-set-d{color:var(--lg-muted)!important}
+@media(max-width:767px){
+ html body #appShell.bt-native>#btXdock{margin:0 9px calc(8px + env(safe-area-inset-bottom))!important}
+ html body #appShell.bt-native .chat-header{margin:6px 6px 0!important}
+ html body #appShell.bt-native .chat-input-bar{margin:0 6px calc(6px + env(safe-area-inset-bottom))!important;padding:5px 6px!important;gap:4px!important}
+ html body #appShell.bt-native .chat-row,html body #appShell.bt-native .friend-row{margin:3px 8px!important}
+ html body #appShell.bt-native #messagesArea{padding:13px 10px!important}
+}
+@media(prefers-reduced-transparency:reduce){
+ html body #appShell.bt-native>.list-panel,html body #appShell.bt-native .chat-header,html body #appShell.bt-native .chat-input-bar,html body #appShell.bt-native>#btXdock,html:has(#appShell.bt-native) .modal-box{
+   background:var(--bn-raised)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important
+ }
+}
+
+/* The secondary views share the same material; video elements keep their own background. */
+html body #appShell.bt-native #profileView .profile-card,
+html body #appShell.bt-native #stickersView .add-sticker-card,
+html:has(#appShell.bt-native) #btxSetOv .btx-set-sec{
+ background:linear-gradient(155deg,var(--lg-glint),transparent 45%),var(--lg-surface)!important;
+ color:var(--lg-ink)!important;border:1px solid var(--lg-edge)!important;border-radius:22px!important;
+ box-shadow:inset 0 1px 1px var(--lg-highlight),0 6px 22px var(--lg-shadow)!important
+}
+html:has(#appShell.bt-native) .btx-voom{background:var(--lg-wall)!important;color:var(--lg-ink)!important}
+html:has(#appShell.bt-native) .btx-voom-head,
+html:has(#appShell.bt-native) .btx-voom-sheet{
+ background:linear-gradient(155deg,var(--lg-glint),transparent 50%),var(--lg-surface)!important;
+ color:var(--lg-ink)!important;border:1px solid var(--lg-edge)!important;
+ box-shadow:inset 0 1px 1px var(--lg-highlight),0 6px 24px var(--lg-shadow)!important;
+ backdrop-filter:var(--lg-blur)!important;-webkit-backdrop-filter:var(--lg-blur)!important
+}
+html:has(#appShell.bt-native) .modal-box input,html:has(#appShell.bt-native) .modal-box textarea{
+ background:var(--lg-field)!important;color:var(--lg-ink)!important;border:1px solid var(--lg-edge)!important;border-radius:14px!important;
+ box-shadow:inset 0 1px 2px var(--lg-shadow)!important
+}
 </style>
 <script id="btNativeInteraction">/* UI-only: filter the conversations already rendered locally, never access an API. */
 (function(){
